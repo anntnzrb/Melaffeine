@@ -80,7 +80,7 @@ pub fn authorize() -> Result<(), String> {
         return Err(format!("Authorization failed: {trimmed}"));
     }
 
-    set_sleep_disabled(false).map_err(|e| format!("Authorization was not verified: {e}"))
+    restore_sleep().map_err(|e| format!("Authorization was not verified: {e}"))
 }
 
 /// Failure to establish or restore lid-closed sleep prevention.
@@ -415,7 +415,7 @@ pub fn reset_if_stale() -> Result<(), LidError> {
         });
     }
     if parse_sleep_disabled(&String::from_utf8_lossy(&output.stdout)) {
-        set_sleep_disabled(false).map_err(|detail| LidError::Reset { detail })?;
+        restore_sleep().map_err(|detail| LidError::Reset { detail })?;
     }
     Ok(())
 }
@@ -431,12 +431,12 @@ pub fn thermal_too_hot() -> bool {
     )
 }
 
-fn set_sleep_disabled(disabled: bool) -> Result<(), String> {
-    let flag = if disabled { "1" } else { "0" };
+/// Re-enables normal system sleep through the scoped passwordless power command.
+fn restore_sleep() -> Result<(), String> {
     let power = PowerCommand::production();
     let output = Command::new(&power.program)
         .args(&power.args)
-        .arg(flag)
+        .arg("0")
         .stdin(Stdio::null())
         .output()
         .map_err(|err| format!("Failed to execute sudo pmset: {err}"))?;
