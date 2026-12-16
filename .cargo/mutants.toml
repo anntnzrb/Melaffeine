@@ -23,5 +23,5 @@ exclude_re = [
   # Runs the real `pmset`/`sudo`; tests must never change system power settings.
   '^crates/(?:app|melaffeine-ffi)/src/lid\.rs:\d+:\d+: replace reset_if_stale -> Result<\(\), LidError> with Ok\(\(\)\)$',
   '^crates/(?:app|melaffeine-ffi)/src/lid\.rs:\d+:\d+: delete ! in reset_if_stale$',
-  '^crates/(?:app|melaffeine-ffi)/src/lid\.rs:\d+:\d+: replace restore_sleep -> Result<\(\), String> with Ok\(\(\)\)$',
+  '^crates/(?:app|melaffeine-ffi)/src/lid\.rs:\d+:\d+: replace restore_sleep -> Result<\(\), (?:String|RestoreError)> with Ok\(\(\)\)$',
 ]
