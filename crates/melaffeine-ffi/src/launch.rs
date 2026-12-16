@@ -16,7 +16,7 @@ use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 pub fn run() -> ExitCode {
     let Some(mtm) = MainThreadMarker::new() else {
         tracing::error!("must run on main thread");
-        return;
+        return ExitCode::FAILURE;
     };
 
     // Single instance: acquire an exclusive advisory file lock. An IPC ping
@@ -27,18 +27,18 @@ pub fn run() -> ExitCode {
         Ok(path) => path,
         Err(error) => {
             tracing::error!(%error, "failed to locate runtime directory");
-            return;
+            return ExitCode::FAILURE;
         }
     };
     if let Err(error) = ensure_private_dir(&runtime_dir) {
         tracing::error!(%error, path = %runtime_dir.display(), "failed to secure runtime directory");
-        return;
+        return ExitCode::FAILURE;
     }
     let lock_path = match lock_path() {
         Ok(path) => path,
         Err(error) => {
             tracing::error!(%error, path = %runtime_dir.display(), "failed to locate lock file");
-            return;
+            return ExitCode::FAILURE;
         }
     };
     let _lock_file = match open_instance_lock(&lock_path) {
@@ -46,18 +46,18 @@ pub fn run() -> ExitCode {
             Ok(()) => file,
             Err(TryLockError::WouldBlock) => {
                 tracing::info!("Melaffeine is already running.");
-                return;
+                return ExitCode::SUCCESS;
             }
             Err(err) => {
                 // Refuse to create UI or change system state without instance ownership.
                 tracing::error!(error = %err, path = %lock_path.display(), "failed to acquire lock");
-                return;
+                return ExitCode::FAILURE;
             }
         },
         Err(err) => {
             // Refuse to create UI or change system state without instance ownership.
             tracing::error!(error = %err, path = %lock_path.display(), "failed to open lock file");
-            return;
+            return ExitCode::FAILURE;
         }
     };
 
@@ -68,4 +68,5 @@ pub fn run() -> ExitCode {
     let delegate = AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.run();
+    ExitCode::SUCCESS
 }
