@@ -133,6 +133,16 @@ just check
 just test
 ```
 
+Formal verification (both also run in CI):
+
+```sh
+just kani    # bounded proofs: Kani 0.68.0 via `cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup`
+just verus   # unbounded proofs: Verus release 0.2026.12.13.c2ee748, `vstd` pinned to the matching version
+```
+
+- Kani harnesses live in `#[cfg(kani)] mod verification` beside the code; Verus specs use `#[verus_spec]` on small pure helpers in `melaffeine-core` (`ceil_minutes`, `split_minutes`, `bounded_total_seconds`).
+- Bump the Verus release and the `vstd` pin together. Kani's pinned nightly is why `rust-version` is `1.100`, not `1.100.1`.
+
 Manual smoke checks after changes:
 
 ```sh

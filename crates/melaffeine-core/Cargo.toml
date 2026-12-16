@@ -7,6 +7,10 @@ rust-version.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+vstd.workspace = true
+
+[package.metadata.verus]
+verify = true
 
 [lints]
 workspace = true

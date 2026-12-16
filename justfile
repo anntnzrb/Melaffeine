@@ -56,6 +56,14 @@ run:
 cli *args:
     cargo run --package melaffeine-cli --bin melaffeine -- {{ args }}
 
+# prove the bounded Kani harnesses; needs rustup and Kani 0.68.0 outside the Nix shell
+kani:
+    cargo kani --workspace
+
+# verify Verus specifications; needs Verus 0.2026.12.13.c2ee748 on PATH and VERUS_Z3_PATH set
+verus:
+    cargo verus verify --workspace --locked --fwd-verus-args-to roots -- --no-cheating
+
 # remove target, result, and generated bundle artifacts
 clean:
     cargo clean
