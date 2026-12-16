@@ -31,6 +31,7 @@ objc2-app-kit = "0.3.2"
 objc2-io-kit = "0.3.2"
 objc2-core-foundation = "0.3.2"
 clap = { version = "4.5", features = ["derive"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
 vstd = { version = "=0.0.0-2026-12-13-1030", default-features = false } # must match the pinned Verus release exactly
 
 [workspace.lints.rust]
