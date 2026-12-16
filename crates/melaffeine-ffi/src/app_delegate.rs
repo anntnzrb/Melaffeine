@@ -135,7 +135,7 @@ pub struct AppState {
     /// Single-shot timer to terminate power assertion upon duration expiry.
     pub expiry_timer: Option<Retained<NSTimer>>,
     /// Cached external sleep-prevention application conflict notice.
-    pub conflict_notice: Option<String>,
+    pub conflict_notice: Option<&'static str>,
     /// Persisted validation or runtime error message.
     pub error_message: Option<String>,
 }

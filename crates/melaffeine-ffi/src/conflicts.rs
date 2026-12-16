@@ -12,14 +12,14 @@ const COMPETING_APPS: &[(&str, &str)] = &[
     ("com.maclife.lungo", "Lungo"),
 ];
 
-/// Checks if any known third-party sleep prevention utility is currently running.
+/// Returns the display name of a known third-party sleep prevention utility that is running.
 #[must_use]
-pub fn detect_external_conflict() -> Option<String> {
-    for (bundle_id, name) in COMPETING_APPS {
+pub fn detect_external_conflict() -> Option<&'static str> {
+    for &(bundle_id, name) in COMPETING_APPS {
         let bundle_ns = NSString::from_str(bundle_id);
         let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&bundle_ns);
         if apps.count() > 0 {
-            return Some((*name).to_string());
+            return Some(name);
         }
     }
     None
