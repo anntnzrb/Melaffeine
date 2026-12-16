@@ -981,6 +981,15 @@ printf '%s' "$value" > "$state"
     }
 
     #[test]
+    fn current_uid_matches_the_effective_user() {
+        assert_eq!(
+            current_uid().expect("`/usr/bin/id -u` succeeds"),
+            crate::runtime_dir::effective_uid(),
+            "the sudoers rule must name this process's effective user"
+        );
+    }
+
+    #[test]
     fn test_sudoers_rule_content() {
         let rule = sudoers_rule(501);
         assert_eq!(
