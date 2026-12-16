@@ -21,6 +21,12 @@ fn unit_and_suffix() -> impl Strategy<Value = (DurationUnit, char)> {
     ]
 }
 
+fn kind() -> impl Strategy<Value = AssertionKind> {
+    prop_oneof![
+        Just(AssertionKind::PreventSystemSleep),
+        Just(AssertionKind::PreventDisplaySleep),
+    ]
+}
 
 proptest! {
     #[test]
@@ -40,6 +46,39 @@ proptest! {
         );
     }
 
+    #[test]
+    fn start_commands_round_trip(
+        seconds in proptest::option::of(1_u64..=MAX_FINITE_DURATION_SECONDS),
+        kind in kind(),
+    ) {
+        let command = IpcCommand::Start { duration: seconds.map(Duration::from_secs), kind };
+        let wire = command.serialize();
+        prop_assert!(wire.ends_with('\n'), "frames are newline-terminated: {:?}", wire);
+        prop_assert_eq!(IpcCommand::parse(&wire), Ok(command), "wire {:?} must parse back", wire);
+    }
+
+    #[test]
+    fn status_responses_round_trip(
+        remaining in proptest::option::of(0_u64..=u64::MAX),
+        nanos in 0_u32..1_000_000_000,
+        kind in kind(),
+    ) {
+        let response = IpcResponse::Status(Some(SessionStatus {
+            kind,
+            remaining_compact: remaining
+                .map(|seconds| format_compact_duration(Duration::new(seconds, nanos))),
+        }));
+        let wire = response.serialize();
+        prop_assert_eq!(IpcResponse::parse(&wire), Some(response), "wire {:?} must parse back", wire);
+    }
+
+    #[test]
+    fn message_responses_round_trip(message in "[A-Za-z0-9]([A-Za-z0-9 ]{0,40}[A-Za-z0-9])?") {
+        for response in [IpcResponse::Ok(message.clone()), IpcResponse::Err(message)] {
+            let wire = response.serialize();
+            prop_assert_eq!(IpcResponse::parse(&wire), Some(response), "wire {:?} must parse back", wire);
+        }
+    }
 
     #[test]
     fn compact_countdown_never_decreases(a in 0_u64..=u64::MAX, b in 0_u64..=u64::MAX) {
