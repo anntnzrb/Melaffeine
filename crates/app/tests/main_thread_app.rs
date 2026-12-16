@@ -257,6 +257,7 @@ fn run_harness() -> Option<()> {
     check_fake_lid_session(&harness, &files)?;
     check_inline_errors(&harness)?;
     check_finite_session(&harness);
+    check_finite_session_internals(&harness)?;
     check_countdown(&harness)?;
     check_indefinite_display(&harness)?;
     check_invalid_duration(&harness);
@@ -1112,6 +1113,27 @@ fn check_finite_session(harness: &Harness) {
         !mode_lid_button.isEnabled(),
         "Expected condition: !mode_lid_button.isEnabled()"
     );
+}
+
+/// A finite system-only session holds only a system assertion and a one-shot expiry timer.
+fn check_finite_session_internals(harness: &Harness) -> Option<()> {
+    let state = harness_value(harness.delegate.ivars().state.try_borrow())?;
+    let state = state.as_ref()?;
+    assert!(
+        state.lid.is_none(),
+        "a finite system-only session must not start lid-closed mode"
+    );
+    assert!(
+        state.power.is_active() && !state.power.keep_display_awake(),
+        "a system-only session must hold only the system assertion"
+    );
+    // NSTimer reports a zero interval for timers that fire once.
+    let expiry = state.expiry_timer.as_ref()?;
+    assert!(
+        expiry.timeInterval().abs() < f64::EPSILON,
+        "the expiry timer must fire once and reschedule itself, not repeat"
+    );
+    Some(())
 }
 
 fn check_countdown(harness: &Harness) -> Option<()> {
