@@ -282,6 +282,54 @@ impl fmt::Display for IpcResponse {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    /// In-memory stream that replays `reply` and records what the client wrote.
+    struct FakeStream {
+        reply: Cursor<Vec<u8>>,
+        written: Vec<u8>,
+    }
+
+    impl FakeStream {
+        fn new(reply: impl Into<Vec<u8>>) -> Self {
+            Self {
+                reply: Cursor::new(reply.into()),
+                written: Vec::new(),
+            }
+        }
+    }
+
+    impl Read for FakeStream {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reply.read(buf)
+        }
+    }
+
+    impl Write for FakeStream {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[track_caller]
+    fn invalid_reply(reply: impl Into<Vec<u8>>) {
+        let error = exchange(&mut FakeStream::new(reply), &IpcCommand::Status)
+            .expect_err("malformed reply must be rejected");
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::InvalidData,
+            "malformed replies are invalid data: {error}"
+        );
+    }
+
     #[test]
     fn runtime_paths_follow_the_home_layout() {
         let dir = runtime_dir_in(Path::new("/Users/test"));
@@ -295,3 +343,46 @@ impl fmt::Display for IpcResponse {
             dir.join("melaffeine.lock"),
             "instance lock shares the runtime directory"
         );
+    }
+
+    #[test]
+    fn exchange_writes_one_frame_and_parses_the_reply() {
+        let mut stream = FakeStream::new("OK done\n");
+        assert_eq!(
+            exchange(&mut stream, &IpcCommand::Status).expect("valid reply"),
+            IpcResponse::Ok(String::from("done")),
+            "a terminated reply parses"
+        );
+        assert_eq!(
+            stream.written, b"STATUS\n",
+            "the command is written as one newline-terminated frame"
+        );
+    }
+
+    #[test]
+    fn exchange_accepts_a_reply_of_exactly_the_frame_limit() {
+        let body = "a".repeat(MAX_FRAME_BYTES.saturating_sub(4));
+        let reply = format!("OK {body}\n");
+        assert_eq!(reply.len(), MAX_FRAME_BYTES, "fixture sits on the limit");
+        assert_eq!(
+            exchange(&mut FakeStream::new(reply), &IpcCommand::Status).expect("limit-sized reply"),
+            IpcResponse::Ok(body),
+            "a reply of exactly MAX_FRAME_BYTES is accepted"
+        );
+    }
+
+    #[test]
+    fn exchange_rejects_oversized_unterminated_and_unparseable_replies() {
+        let oversized = format!("OK {}\n", "a".repeat(MAX_FRAME_BYTES.saturating_sub(3)));
+        assert_eq!(
+            oversized.len(),
+            MAX_FRAME_BYTES.saturating_add(1),
+            "one byte over"
+        );
+        invalid_reply(oversized);
+        invalid_reply("OK done");
+        invalid_reply("");
+        invalid_reply("garbage\n");
+        invalid_reply(vec![b'O', b'K', b' ', 0xFF, b'\n']);
+    }
+}
