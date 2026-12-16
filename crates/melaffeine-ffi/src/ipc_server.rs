@@ -29,6 +29,17 @@ const IPC_ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(200);
 
 type Handler = Box<dyn Fn(&IpcCommand) -> IpcResponse>;
 
+/// Reason a received frame is not a valid command; the client only sees `ERR invalid command`.
+#[derive(Debug, thiserror::Error)]
+enum InvalidCommand {
+    /// The frame is not UTF-8.
+    #[error("command frame is not UTF-8")]
+    Utf8(#[source] std::str::Utf8Error),
+    /// The text is not a protocol command.
+    #[error("invalid command")]
+    Parse(#[source] melaffeine_core::ipc::CommandParseError),
+}
+
 fn remove_socket_if_owned(path: &Path, identity: (u64, u64)) {
     if let Ok(metadata) = fs::symlink_metadata(path)
         && (metadata.dev(), metadata.ino()) == identity
@@ -208,11 +219,18 @@ fn serve_connection_with(
     if stopping.load(Ordering::Acquire) {
         return;
     }
-    let Some(command) = std::str::from_utf8(&frame).ok().and_then(IpcCommand::parse) else {
-        if let Err(error) = stream.write_all(b"ERR invalid command\n") {
-            tracing::debug!(%error, "failed to write IPC response; peer may have disconnected");
+    let parsed = std::str::from_utf8(&frame)
+        .map_err(InvalidCommand::Utf8)
+        .and_then(|line| IpcCommand::parse(line).map_err(InvalidCommand::Parse));
+    let command = match parsed {
+        Ok(command) => command,
+        Err(error) => {
+            tracing::debug!(%error, "rejected IPC command");
+            if let Err(write_error) = stream.write_all(b"ERR invalid command\n") {
+                tracing::debug!(error = %write_error, "failed to write IPC response; peer may have disconnected");
+            }
+            return;
         }
-        return;
     };
 
     let response = handler(&command);
