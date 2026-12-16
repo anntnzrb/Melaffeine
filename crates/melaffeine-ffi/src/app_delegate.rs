@@ -376,7 +376,7 @@ impl AppDelegate {
             return;
         }
 
-        let conflict = crate::conflicts::detect_external_conflict();
+        let conflict = crate::conflicts::detect_external_conflict(crate::conflicts::is_running);
         self.with_state_mut(|state| state.conflict_notice = conflict);
         self.update_ui();
         let mtm = MainThreadMarker::from(self);
