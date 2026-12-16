@@ -170,6 +170,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn socket_path_uses_the_home_runtime_directory() {
+        let Some(home) = std::env::home_dir() else {
+            assert!(
+                matches!(socket_path(), Err(SocketPathError::NoHome)),
+                "a missing home must be reported"
+            );
+            return;
+        };
+        let expected = home.join("Library/Application Support/Melaffeine/melaffeine.sock");
+        match socket_path() {
+            Ok(path) => assert_eq!(path, expected, "socket lives in the home runtime directory"),
+            Err(SocketPathError::TooLong(error)) => {
+                assert_eq!(
+                    error.path, expected,
+                    "an overlong path names the rejected socket"
+                );
+            }
+            Err(SocketPathError::NoHome) => panic!("home exists but was not used"),
+        }
+    }
+
+    #[test]
     fn test_cli_parsing() {
         let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap().command;
         assert!(

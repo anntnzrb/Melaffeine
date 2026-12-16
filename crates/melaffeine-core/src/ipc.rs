@@ -281,3 +281,17 @@ impl fmt::Display for IpcResponse {
         }
     }
 }
+
+    #[test]
+    fn runtime_paths_follow_the_home_layout() {
+        let dir = runtime_dir_in(Path::new("/Users/test"));
+        assert_eq!(
+            dir,
+            Path::new("/Users/test/Library/Application Support/Melaffeine"),
+            "runtime directory lives in the user's Application Support"
+        );
+        assert_eq!(
+            lock_path_in(&dir),
+            dir.join("melaffeine.lock"),
+            "instance lock shares the runtime directory"
+        );
