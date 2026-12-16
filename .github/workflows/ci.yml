@@ -17,7 +17,7 @@ concurrency:
 jobs:
   check:
     name: Nix Flake & Workspace Check (Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - name: Checkout repository
@@ -35,7 +35,7 @@ jobs:
         run: nix build .#cli
 
   gates:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Checkout repository
@@ -56,7 +56,7 @@ jobs:
 
   governance:
     if: github.event_name == 'pull_request'
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Checkout repository
@@ -75,7 +75,7 @@ jobs:
 
   mutants:
     if: github.event_name == 'pull_request'
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - name: Checkout repository
@@ -97,7 +97,7 @@ jobs:
           nix develop -c cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --test-tool nextest --output "$RUNNER_TEMP"
 
   kani:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       KANI_VERSION: 0.68.0
@@ -114,7 +114,7 @@ jobs:
         run: cargo kani --workspace
 
   verus:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     env:
       VERUS_RELEASE: 0.2026.12.13.c2ee748
