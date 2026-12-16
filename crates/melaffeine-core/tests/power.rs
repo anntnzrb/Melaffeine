@@ -85,6 +85,30 @@ impl AssertionProvider for MockAssertionProvider {
 // PowerError Tests
 // ---------------------------------------------------------------------------
 #[test]
+fn kind_reports_the_active_assertion_only_while_running() {
+    let mut controller = PowerController::new(MockAssertionProvider::default());
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    assert_eq!(
+        controller.kind(),
+        None,
+        "an idle controller holds no assertion"
+    );
+    for kind in [
+        AssertionKind::PreventDisplaySleep,
+        AssertionKind::PreventSystemSleep,
+    ] {
+        assert_eq!(controller.start(None, kind, now), Ok(()), "start {kind:?}");
+        assert_eq!(
+            controller.kind(),
+            Some(kind),
+            "kind follows the latest start"
+        );
+    }
+    controller.stop();
+    assert_eq!(controller.kind(), None, "stop releases the assertion");
+}
+
+#[test]
 fn power_error_display_contains_code() {
     let err_neg1 = PowerError::AcquisitionFailed(-1);
     assert!(

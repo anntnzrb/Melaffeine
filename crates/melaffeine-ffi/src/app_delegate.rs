@@ -13,9 +13,11 @@ use crate::ui::{
     UNIT_MINUTES_INDEX, build_content_view,
 };
 use block2::RcBlock;
-use melaffeine_core::duration::{DurationUnit, format_compact_duration, parse_duration};
+use melaffeine_core::duration::{
+    DurationError, DurationUnit, format_compact_duration, parse_duration,
+};
 use melaffeine_core::ipc::{IpcCommand, IpcResponse, SessionStatus};
-use melaffeine_core::power::{AssertionKind, PowerController};
+use melaffeine_core::power::{AssertionKind, PowerController, PowerError};
 use melaffeine_core::presentation::{
     AwakeMode, SessionActivity, TimeLimit, UiProjection, compute_ui_projection,
 };
@@ -53,7 +55,18 @@ enum TimerRepeat {
     Repeating,
 }
 
-/// Failure to release or install an application sleep-prevention session.
+/// Result of toggling the session from the popover or a remote toggle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionChange {
+    /// Sleep prevention started.
+    Started,
+    /// Sleep prevention stopped.
+    Stopped,
+}
+
+/// Failure to start, stop, release, or install an application sleep-prevention session.
+///
+/// Display text is shown verbatim in the popover and IPC responses.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SessionError {
@@ -69,6 +82,24 @@ pub enum SessionError {
     /// State is busy or has not been initialized.
     #[error("App state is busy or unavailable")]
     StateUnavailable,
+    /// The duration field does not hold a whole number from one minute to 365 days.
+    #[error("{}", ERROR_DURATION_INVALID)]
+    InvalidDuration(#[source] DurationError),
+    /// Lid-closed mode was refused because the Mac is too hot.
+    #[error("{}", ERROR_THERMAL_TOO_HOT)]
+    ThermalTooHot,
+    /// A remote client requested lid-closed mode before its one-time interactive setup.
+    #[error("Open Melaffeine and click Start once to set up lid-closed mode.")]
+    LidSetupRequired,
+    /// Administrator authorization for lid-closed mode failed.
+    #[error(transparent)]
+    Authorize(#[from] crate::lid::AuthorizeError),
+    /// Lid-closed mode could not be started.
+    #[error(transparent)]
+    LidStart(crate::lid::LidError),
+    /// The power assertion could not be started.
+    #[error(transparent)]
+    Power(#[from] PowerError),
     /// A failed operation also failed to roll back a newly acquired session.
     #[error("{source} {rollback}")]
     Rollback {
@@ -104,7 +135,7 @@ pub struct AppState {
     /// Single-shot timer to terminate power assertion upon duration expiry.
     pub expiry_timer: Option<Retained<NSTimer>>,
     /// Cached external sleep-prevention application conflict notice.
-    pub conflict_notice: Option<String>,
+    pub conflict_notice: Option<&'static str>,
     /// Persisted validation or runtime error message.
     pub error_message: Option<String>,
 }
@@ -345,7 +376,7 @@ impl AppDelegate {
             return;
         }
 
-        let conflict = crate::conflicts::detect_external_conflict();
+        let conflict = crate::conflicts::detect_external_conflict(crate::conflicts::is_running);
         self.with_state_mut(|state| state.conflict_notice = conflict);
         self.update_ui();
         let mtm = MainThreadMarker::from(self);
@@ -468,19 +499,23 @@ impl AppDelegate {
     /// Returns `Ok(true)` if sleep prevention was started, `Ok(false)` if stopped.
     ///
     /// # Errors
-    /// Returns an inline-displayed message if inputs, authorization, or session startup fail.
-    pub fn handle_start_stop(&self, interaction: Interaction) -> Result<bool, String> {
+    /// Returns a typed error, also displayed inline, if inputs, authorization, or session
+    /// startup fail.
+    pub fn handle_start_stop(
+        &self,
+        interaction: Interaction,
+    ) -> Result<SessionChange, SessionError> {
         let result = self.try_start_stop(interaction);
         if let Err(error) = &result {
-            self.show_error(error);
+            self.show_error(&error.to_string());
         }
         result
     }
 
-    fn try_start_stop(&self, interaction: Interaction) -> Result<bool, String> {
+    fn try_start_stop(&self, interaction: Interaction) -> Result<SessionChange, SessionError> {
         let (is_active, duration, mode) = self
             .with_state(
-                |state| -> Result<(bool, Option<Duration>, AwakeMode), String> {
+                |state| -> Result<(bool, Option<Duration>, AwakeMode), SessionError> {
                     let is_active = state.power.is_active();
                     if is_active {
                         return Ok((true, None, AwakeMode::SystemOnly));
@@ -505,19 +540,18 @@ impl AppDelegate {
                             _ => DurationUnit::Hours,
                         };
                         let duration = parse_duration(input.trim(), unit)
-                            .ok_or_else(|| String::from(ERROR_DURATION_INVALID))?;
+                            .map_err(SessionError::InvalidDuration)?;
                         Ok((false, Some(duration), mode))
                     }
                 },
             )
-            .ok_or_else(|| SessionError::StateUnavailable.to_string())??;
+            .ok_or(SessionError::StateUnavailable)??;
 
         if is_active {
-            self.stop_session().map_err(|error| {
-                self.report_session_error(&error);
-                error.to_string()
+            self.stop_session().inspect_err(|error| {
+                self.report_session_error(error);
             })?;
-            Ok(false)
+            Ok(SessionChange::Stopped)
         } else {
             let use_lid = duration.is_some() && mode == AwakeMode::LidClosed;
             let kind = if mode == AwakeMode::Display {
@@ -537,38 +571,41 @@ impl AppDelegate {
                     Ok(()) => Err(power_err),
                     Err(restore_err) => {
                         self.report_session_error(&restore_err);
-                        Err(format!("{power_err} {restore_err}"))
+                        Err(SessionError::Rollback {
+                            source: Box::new(power_err),
+                            rollback: Box::new(restore_err),
+                        })
                     }
                 };
             }
 
             if let Some(session) = lid_session {
-                self.install_lid_session(session).map_err(|error| {
-                    self.report_session_error(&error);
-                    error.to_string()
+                self.install_lid_session(session).inspect_err(|error| {
+                    self.report_session_error(error);
                 })?;
             }
 
-            Ok(true)
+            Ok(SessionChange::Started)
         }
     }
 
     /// Starts lid-closed mode, prompting once for authorization only when interactive.
-    fn acquire_lid(&self, interaction: Interaction) -> Result<crate::lid::LidSession, String> {
+    fn acquire_lid(
+        &self,
+        interaction: Interaction,
+    ) -> Result<crate::lid::LidSession, SessionError> {
         let environment = &self.ivars().environment;
         if environment.thermal_too_hot() {
-            return Err(String::from(ERROR_THERMAL_TOO_HOT));
+            return Err(SessionError::ThermalTooHot);
         }
         match environment.start_lid() {
             Ok(session) => Ok(session),
             Err(_start_err) => {
                 if interaction == Interaction::Remote {
-                    return Err(String::from(
-                        "Open Melaffeine and click Start once to set up lid-closed mode.",
-                    ));
+                    return Err(SessionError::LidSetupRequired);
                 }
                 environment.authorize()?;
-                environment.start_lid().map_err(|error| error.to_string())
+                environment.start_lid().map_err(SessionError::LidStart)
             }
         }
     }
@@ -623,13 +660,13 @@ impl AppDelegate {
     /// Starts a power assertion session of the given kind for the specified duration.
     ///
     /// # Errors
-    /// Returns a message if state is uninitialized, previous sleep restoration fails,
+    /// Returns a typed error if state is uninitialized, previous sleep restoration fails,
     /// the clock overflows, or assertion acquisition fails.
     pub fn start_session(
         &self,
         duration_opt: Option<Duration>,
         kind: AssertionKind,
-    ) -> Result<(), String> {
+    ) -> Result<(), SessionError> {
         let lid = self
             .with_state_mut(|state| {
                 state.error_message = None;
@@ -637,18 +674,18 @@ impl AppDelegate {
                 state.power.stop();
                 lid
             })
-            .ok_or_else(|| SessionError::StateUnavailable.to_string())?;
+            .ok_or(SessionError::StateUnavailable)?;
         if let Err(error) = Self::release_lid(lid) {
             self.report_session_error(&error);
-            return Err(error.to_string());
+            return Err(error);
         }
         let start_result = self
             .with_state_mut(|state| state.power.start(duration_opt, kind, SystemTime::now()))
-            .ok_or_else(|| SessionError::StateUnavailable.to_string())?;
+            .ok_or(SessionError::StateUnavailable)?;
 
         if let Err(error) = start_result {
             self.update_ui();
-            return Err(error.to_string());
+            return Err(SessionError::Power(error));
         }
 
         if duration_opt.is_some() {
@@ -663,9 +700,9 @@ impl AppDelegate {
         match command {
             IpcCommand::Status => self
                 .with_state(|state| {
-                    if !state.power.is_active() {
+                    let Some(kind) = state.power.kind() else {
                         return IpcResponse::Status(None);
-                    }
+                    };
                     let remaining_compact = state.power.ends_at().map(|ends_at| {
                         let remaining = ends_at
                             .duration_since(SystemTime::now())
@@ -673,7 +710,7 @@ impl AppDelegate {
                         format_compact_duration(remaining)
                     });
                     IpcResponse::Status(Some(SessionStatus {
-                        keep_display_awake: state.power.keep_display_awake(),
+                        kind,
                         remaining_compact,
                     }))
                 })
@@ -689,23 +726,23 @@ impl AppDelegate {
             // state (duration field, unit popup, radios), so remote toggling
             // reflects what the user last configured in the popover.
             IpcCommand::Toggle => match self.handle_start_stop(Interaction::Remote) {
-                Ok(true) => IpcResponse::Ok(String::from("Started sleep prevention")),
-                Ok(false) => IpcResponse::Ok(String::from("Stopped sleep prevention")),
-                Err(error) => IpcResponse::Err(error),
+                Ok(SessionChange::Started) => {
+                    IpcResponse::Ok(String::from("Started sleep prevention"))
+                }
+                Ok(SessionChange::Stopped) => {
+                    IpcResponse::Ok(String::from("Stopped sleep prevention"))
+                }
+                Err(error) => IpcResponse::Err(error.to_string()),
             },
-            IpcCommand::Start {
-                duration,
-                keep_display_awake,
-            } => {
-                let (target_mode, kind) = if *keep_display_awake {
-                    (AwakeMode::Display, AssertionKind::PreventDisplaySleep)
-                } else {
-                    (AwakeMode::SystemOnly, AssertionKind::PreventSystemSleep)
+            IpcCommand::Start { duration, kind } => {
+                let target_mode = match kind {
+                    AssertionKind::PreventDisplaySleep => AwakeMode::Display,
+                    AssertionKind::PreventSystemSleep => AwakeMode::SystemOnly,
                 };
                 self.with_state(|state| {
                     state.controls.set_awake_mode(target_mode);
                 });
-                match self.start_session(*duration, kind) {
+                match self.start_session(*duration, *kind) {
                     Ok(()) => {
                         let desc = duration.map_or_else(
                             || String::from("Started indefinite session"),
@@ -713,7 +750,7 @@ impl AppDelegate {
                         );
                         IpcResponse::Ok(desc)
                     }
-                    Err(e) => IpcResponse::Err(e),
+                    Err(error) => IpcResponse::Err(error.to_string()),
                 }
             }
             IpcCommand::Quit => match self.stop_session() {

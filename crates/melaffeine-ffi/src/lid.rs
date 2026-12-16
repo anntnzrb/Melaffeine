@@ -53,11 +53,102 @@ use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::retry_on_intr;
 
+/// Failure to install or verify the scoped passwordless power-management authorization.
+///
+/// Display text is shown verbatim in the popover.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum AuthorizeError {
+    /// The current user ID could not be determined.
+    #[error(transparent)]
+    Uid(#[from] UidError),
+    /// `osascript` could not be launched.
+    #[error("Failed to launch osascript: {source}")]
+    Launch {
+        /// Process launch failure.
+        #[source]
+        source: io::Error,
+    },
+    /// The user dismissed the administrator password prompt.
+    #[error("Password prompt was cancelled.")]
+    Cancelled,
+    /// The administrator script failed without diagnostics.
+    #[error("Authorization failed.")]
+    Failed,
+    /// The administrator script failed with diagnostics.
+    #[error("Authorization failed: {detail}")]
+    FailedWith {
+        /// Trimmed `osascript` standard error.
+        detail: String,
+    },
+    /// The installed rule did not allow restoring normal sleep.
+    #[error("Authorization was not verified: {source}")]
+    Unverified {
+        /// Restoration failure observed through the new rule.
+        #[source]
+        source: RestoreError,
+    },
+    /// This environment never shows administrator prompts.
+    #[error("Lid-closed authorization is unavailable in this environment.")]
+    Unavailable,
+}
+
+/// Failure to determine the current numeric user ID through `/usr/bin/id -u`.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum UidError {
+    /// `/usr/bin/id` could not be launched.
+    #[error("Failed to run /usr/bin/id: {source}")]
+    Launch {
+        /// Process launch failure.
+        #[source]
+        source: io::Error,
+    },
+    /// `/usr/bin/id` exited unsuccessfully.
+    #[error("Failed to determine current user ID with /usr/bin/id -u.")]
+    Status,
+    /// The output was not UTF-8.
+    #[error("User ID is not valid UTF-8: {source}")]
+    Utf8 {
+        /// Decoding failure.
+        #[source]
+        source: std::string::FromUtf8Error,
+    },
+    /// The output was not an unsigned integer.
+    #[error("Failed to parse user ID '{text}': {source}")]
+    Parse {
+        /// Trimmed command output.
+        text: String,
+        /// Integer parsing failure.
+        #[source]
+        source: std::num::ParseIntError,
+    },
+}
+
+/// Failure to restore normal sleep with `sudo -n pmset -a disablesleep 0`.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum RestoreError {
+    /// `sudo` could not be launched.
+    #[error("Failed to execute sudo pmset: {source}")]
+    Launch {
+        /// Process launch failure.
+        #[source]
+        source: io::Error,
+    },
+    /// The command exited unsuccessfully.
+    #[error("sudo pmset failed: {detail}")]
+    Failed {
+        /// Trimmed standard error.
+        detail: String,
+    },
+}
+
 /// Installs and verifies the scoped passwordless power-management authorization.
 ///
 /// # Errors
-/// Returns a user-facing message if UID lookup, administrator authorization, or verification fails.
-pub fn authorize() -> Result<(), String> {
+/// Returns a typed error if UID lookup, administrator authorization, or verification fails.
+pub fn authorize() -> Result<(), AuthorizeError> {
     let uid = current_uid()?;
     let script = build_osascript_install_script(uid);
 
@@ -66,21 +157,23 @@ pub fn authorize() -> Result<(), String> {
         .arg(&script)
         .stdin(Stdio::null())
         .output()
-        .map_err(|err| format!("Failed to launch osascript: {err}"))?;
+        .map_err(|source| AuthorizeError::Launch { source })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if stderr.contains("-128") {
-            return Err(String::from("Password prompt was cancelled."));
+            return Err(AuthorizeError::Cancelled);
         }
         let trimmed = stderr.trim();
         if trimmed.is_empty() {
-            return Err(String::from("Authorization failed."));
+            return Err(AuthorizeError::Failed);
         }
-        return Err(format!("Authorization failed: {trimmed}"));
+        return Err(AuthorizeError::FailedWith {
+            detail: trimmed.to_owned(),
+        });
     }
 
-    restore_sleep().map_err(|e| format!("Authorization was not verified: {e}"))
+    restore_sleep().map_err(|source| AuthorizeError::Unverified { source })
 }
 
 /// Failure to establish or restore lid-closed sleep prevention.
@@ -114,6 +207,13 @@ pub enum LidError {
     Reset {
         /// Power command diagnostics.
         detail: String,
+    },
+    /// Restoring stale sleep suppression failed.
+    #[error("couldn't reset sleep suppression: {source}")]
+    Restore {
+        /// Power command failure.
+        #[source]
+        source: RestoreError,
     },
     /// The current system sleep setting could not be queried.
     #[error("couldn't query sleep suppression: {detail}")]
@@ -415,7 +515,7 @@ pub fn reset_if_stale() -> Result<(), LidError> {
         });
     }
     if parse_sleep_disabled(&String::from_utf8_lossy(&output.stdout)) {
-        restore_sleep().map_err(|detail| LidError::Reset { detail })?;
+        restore_sleep().map_err(|source| LidError::Restore { source })?;
     }
     Ok(())
 }
@@ -432,43 +532,42 @@ pub fn thermal_too_hot() -> bool {
 }
 
 /// Re-enables normal system sleep through the scoped passwordless power command.
-fn restore_sleep() -> Result<(), String> {
+fn restore_sleep() -> Result<(), RestoreError> {
     let power = PowerCommand::production();
     let output = Command::new(&power.program)
         .args(&power.args)
         .arg("0")
         .stdin(Stdio::null())
         .output()
-        .map_err(|err| format!("Failed to execute sudo pmset: {err}"))?;
+        .map_err(|source| RestoreError::Launch { source })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let trimmed = stderr.trim();
-        return Err(format!("sudo pmset failed: {trimmed}"));
+        return Err(RestoreError::Failed {
+            detail: stderr.trim().to_owned(),
+        });
     }
     Ok(())
 }
 
-fn current_uid() -> Result<u32, String> {
+fn current_uid() -> Result<u32, UidError> {
     let output = Command::new("/usr/bin/id")
         .arg("-u")
         .stdin(Stdio::null())
         .output()
-        .map_err(|err| format!("Failed to run /usr/bin/id: {err}"))?;
+        .map_err(|source| UidError::Launch { source })?;
 
     if !output.status.success() {
-        return Err(String::from(
-            "Failed to determine current user ID with /usr/bin/id -u.",
-        ));
+        return Err(UidError::Status);
     }
 
-    let uid_raw = String::from_utf8(output.stdout)
-        .map_err(|err| format!("User ID is not valid UTF-8: {err}"))?;
+    let uid_raw = String::from_utf8(output.stdout).map_err(|source| UidError::Utf8 { source })?;
     let uid_str = uid_raw.trim();
 
-    uid_str
-        .parse::<u32>()
-        .map_err(|err| format!("Failed to parse user ID '{uid_str}': {err}"))
+    uid_str.parse::<u32>().map_err(|source| UidError::Parse {
+        text: uid_str.to_owned(),
+        source,
+    })
 }
 
 #[must_use]
@@ -699,6 +798,7 @@ printf '%s' "$value" > "$state"
                 }
                 other @ (LidError::Spawn { .. }
                 | LidError::Io { .. }
+                | LidError::Restore { .. }
                 | LidError::StaleQuery { .. }) => panic!("unexpected noisy command error: {other}"),
             }
         } else {
@@ -878,6 +978,15 @@ printf '%s' "$value" > "$state"
         fake.assert_state("1");
         drop(session);
         fake.assert_state("0");
+    }
+
+    #[test]
+    fn current_uid_matches_the_effective_user() {
+        assert_eq!(
+            current_uid().expect("`/usr/bin/id -u` succeeds"),
+            crate::runtime_dir::effective_uid(),
+            "the sudoers rule must name this process's effective user"
+        );
     }
 
     #[test]

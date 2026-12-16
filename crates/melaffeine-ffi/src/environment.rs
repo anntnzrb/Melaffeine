@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 
-use crate::lid::{self, LidError, LidSession, PowerCommand};
+use crate::lid::{self, AuthorizeError, LidError, LidSession, PowerCommand};
 
 /// Whether startup may repair the system sleep setting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,12 +116,10 @@ impl AppEnvironment {
         LidSession::start_with(&self.power)
     }
 
-    pub(crate) fn authorize(&self) -> Result<(), String> {
+    pub(crate) fn authorize(&self) -> Result<(), AuthorizeError> {
         match self.authorization {
             Authorization::System => lid::authorize(),
-            Authorization::Unavailable => Err(String::from(
-                "Lid-closed authorization is unavailable in this environment.",
-            )),
+            Authorization::Unavailable => Err(AuthorizeError::Unavailable),
         }
     }
 
