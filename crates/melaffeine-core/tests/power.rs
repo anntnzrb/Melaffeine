@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
-use app::power::{AssertionKind, AssertionProvider, PowerController, PowerError};
+use melaffeine_core::power::{AssertionKind, AssertionProvider, PowerController, PowerError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MockEvent {

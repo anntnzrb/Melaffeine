@@ -1,6 +1,6 @@
 //! `IOKit` power assertion implementation for macOS.
 
-use crate::power::{AssertionKind, AssertionProvider, PowerError};
+use melaffeine_core::power::{AssertionKind, AssertionProvider, PowerError};
 use objc2_core_foundation::CFString;
 
 /// RAII handle wrapping an active `IOPMAssertionID`.

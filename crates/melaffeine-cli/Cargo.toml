@@ -10,8 +10,9 @@ name = "melaffeine"
 path = "src/main.rs"
 
 [dependencies]
-app-core = { workspace = true }
+melaffeine-core = { workspace = true }
 clap = { workspace = true }
+thiserror.workspace = true
 
 [lints]
 workspace = true

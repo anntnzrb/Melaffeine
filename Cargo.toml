@@ -1,9 +1,10 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/app-core",
-    "crates/app",
-    "crates/cli",
+    "crates/melaffeine-core",
+    "crates/melaffeine-ffi",
+    "crates/melaffeine",
+    "crates/melaffeine-cli",
 ]
 
 [workspace.package]
@@ -19,7 +20,8 @@ name = "melaffeine"
 thiserror = "2"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
-app-core = { path = "crates/app-core", version = "0.1.0" }
+melaffeine-core = { path = "crates/melaffeine-core", version = "0.0.0" }
+melaffeine-ffi = { path = "crates/melaffeine-ffi", version = "0.0.0" }
 rustix = { version = "1.1", features = ["process"] }
 objc2 = "0.6.3"
 block2 = "0.6.2"

@@ -1,13 +1,18 @@
-//! Melaffeine CLI controller for managing sleep prevention sessions.
+//! Melaffeine CLI controller for managing sleep prevention sessions over IPC.
 
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use app_core::duration::parse_duration_spec;
-use app_core::ipc::{IpcCommand, IpcResponse, send_command, socket_path};
 use clap::{Parser, Subcommand};
+use melaffeine_core::duration::parse_duration_spec;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+
+use melaffeine_core::ipc::{
+    IpcCommand, IpcResponse, SocketPathTooLong, exchange, runtime_dir_in, socket_path_in,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -46,7 +51,11 @@ enum Commands {
     Quit,
 }
 
-fn main() -> ExitCode {
+/// Parses process arguments, sends the command to the running app, and reports the result.
+///
+/// Returns failure when the command cannot be delivered or the app reports an error.
+/// A closed standard output pipe is not a failure.
+pub fn run() -> ExitCode {
     write_output(
         &run_cli(Cli::parse()),
         &mut io::stdout().lock(),
@@ -108,6 +117,30 @@ fn run_cli(cli: Cli) -> Result<String, String> {
         IpcResponse::Err(error) => Err(error),
         other @ (IpcResponse::Ok(_) | IpcResponse::Status(_)) => Ok(other.to_string()),
     }
+}
+
+/// Failure to locate the running application's IPC socket.
+#[derive(Debug, thiserror::Error)]
+enum SocketPathError {
+    /// The OS account database supplies no home directory.
+    #[error("could not determine home directory")]
+    NoHome,
+    /// The socket path exceeds the macOS limit.
+    #[error(transparent)]
+    TooLong(#[from] SocketPathTooLong),
+}
+
+fn socket_path() -> Result<PathBuf, SocketPathError> {
+    let home = std::env::home_dir().ok_or(SocketPathError::NoHome)?;
+    Ok(socket_path_in(&runtime_dir_in(&home))?)
+}
+
+/// Connects to `path` with bounded read and write timeouts and exchanges one command.
+fn send_command(path: &Path, command: &IpcCommand, timeout: Duration) -> io::Result<IpcResponse> {
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    exchange(&mut stream, command)
 }
 
 fn format_ipc_error(path: &Path, error: &io::Error) -> String {

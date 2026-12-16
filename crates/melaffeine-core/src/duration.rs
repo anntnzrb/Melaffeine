@@ -66,7 +66,7 @@ pub fn parse_duration(input: &str, unit: DurationUnit) -> Option<Duration> {
 ///
 /// ```
 /// use std::time::Duration;
-/// use app_core::format_compact_duration;
+/// use melaffeine_core::format_compact_duration;
 ///
 /// assert_eq!(format_compact_duration(Duration::from_secs(61)), "2m",
 ///     "partial minutes round up");
@@ -109,7 +109,7 @@ pub fn format_compact_duration(remaining: Duration) -> String {
 ///
 /// ```
 /// use std::time::Duration;
-/// use app_core::parse_duration_spec;
+/// use melaffeine_core::parse_duration_spec;
 ///
 /// assert_eq!(parse_duration_spec(" 2H "), Some(Duration::from_hours(2)),
 ///     "suffixes ignore case and surrounding whitespace");

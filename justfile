@@ -34,7 +34,7 @@ bundle profile:
 
 # build release app bundle and ad-hoc sign
 build:
-    cargo build --release --package app --bin {{ app_name }}
+    cargo build --release --package melaffeine --bin {{ app_name }}
     @just bundle release
     printf 'Created %s\n' "{{ app }}"
 
@@ -48,7 +48,7 @@ coverage *args:
 
 # build debug app bundle and launch Melaffeine in the foreground
 run:
-    cargo build --package app --bin {{ app_name }}
+    cargo build --package melaffeine --bin {{ app_name }}
     @just bundle debug
     "{{ bin }}"
 

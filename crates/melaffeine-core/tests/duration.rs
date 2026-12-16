@@ -3,7 +3,7 @@
 #![cfg(test)]
 use std::time::Duration;
 
-use app_core::{DurationUnit, format_compact_duration, parse_duration, parse_duration_spec};
+use melaffeine_core::{DurationUnit, format_compact_duration, parse_duration, parse_duration_spec};
 
 const ALL_UNITS: [DurationUnit; 4] = [
     DurationUnit::Seconds,
