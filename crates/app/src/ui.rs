@@ -13,7 +13,7 @@ pub const MENU_WIDTH: f64 = 260.0;
 /// Outer content padding in points.
 pub const PADDING_OUTER: f64 = 16.0;
 /// Width available to controls after outer padding, in points.
-pub const CONTENT_WIDTH: f64 = MENU_WIDTH - 2.0 * PADDING_OUTER;
+pub const CONTENT_WIDTH: f64 = PADDING_OUTER.mul_add(-2.0, MENU_WIDTH);
 /// Gap between control sections in points.
 pub const SPACING_SECTION: f64 = 14.0;
 /// Gap from section heading to its first row in points.
@@ -119,6 +119,24 @@ pub enum AwakeMode {
     LidClosed,
 }
 
+/// Whether a sleep prevention session is currently running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionActivity {
+    /// A session holds a power assertion.
+    Active,
+    /// No session is running.
+    Idle,
+}
+
+/// Whether the session has a finite end time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeLimit {
+    /// The session ends after a chosen duration.
+    Finite,
+    /// The session runs until stopped.
+    Unlimited,
+}
+
 /// A projection representing the state of all UI elements in the popover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiProjection {
@@ -136,32 +154,33 @@ pub struct UiProjection {
     pub countdown_text: Option<String>,
 }
 
-/// Computes the declarative UI projection given the power controller state,
-/// no-time-limit checkbox state, and optional formatted countdown text.
+/// Computes the declarative UI projection given the session activity,
+/// selected time limit, and optional formatted countdown text.
 #[must_use]
 pub fn compute_ui_projection(
-    active: bool,
-    no_time_limit: bool,
+    activity: SessionActivity,
+    time_limit: TimeLimit,
     countdown_text: Option<String>,
 ) -> UiProjection {
-    if active {
-        UiProjection {
+    match activity {
+        SessionActivity::Active => UiProjection {
             start_stop_title: TITLE_STOP,
             status_icon: ICON_ACTIVE,
             inputs_enabled: false,
             duration_enabled: false,
             lid_enabled: false,
             countdown_text,
-        }
-    } else {
-        let finite = !no_time_limit;
-        UiProjection {
-            start_stop_title: TITLE_START,
-            status_icon: ICON_INACTIVE,
-            inputs_enabled: true,
-            duration_enabled: finite,
-            lid_enabled: finite,
-            countdown_text: None,
+        },
+        SessionActivity::Idle => {
+            let finite = time_limit == TimeLimit::Finite;
+            UiProjection {
+                start_stop_title: TITLE_START,
+                status_icon: ICON_INACTIVE,
+                inputs_enabled: true,
+                duration_enabled: finite,
+                lid_enabled: finite,
+                countdown_text: None,
+            }
         }
     }
 }

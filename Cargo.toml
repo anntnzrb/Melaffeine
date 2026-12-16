@@ -48,6 +48,7 @@ let_underscore_drop = "deny"
 trivial_casts = "deny"
 trivial_numeric_casts = "deny"
 unfulfilled_lint_expectations = "deny"  # stale #[expect] fails the build
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(verus_only)"] }  # Kani harnesses and Verus ghost imports
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
@@ -129,6 +130,7 @@ empty_drop = "deny"
 cfg_not_test = "deny"
 ignore_without_reason = "deny"
 non_zero_suggestions = "deny"
+string_add = "deny"
 
 [profile.dev]
 overflow-checks = true

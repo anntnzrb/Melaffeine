@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime};
 
-use app::app_delegate::AppDelegate;
+use app::app_delegate::{AppDelegate, Interaction};
 use app::environment::{AppEnvironment, ThermalSource};
+use app::power::AssertionKind;
 use app::ui::{
     AwakeMode, DEFAULT_DURATION_TEXT, ERROR_DURATION_INVALID, TITLE_MODE_DISPLAY, TITLE_MODE_LID,
     TITLE_MODE_SYSTEM, TITLE_NO_TIME_LIMIT, TITLE_START, TITLE_STOP, UNIT_DAYS_INDEX,
@@ -339,7 +340,7 @@ fn check_interactive_authorization(harness: &Harness, files: &IsolatedFiles) -> 
         .set_awake_mode(AwakeMode::LidClosed);
     let marker = files.dir.join("state.fail-1");
     harness_value(std::fs::write(&marker, ""))?;
-    let result = harness.delegate.handle_start_stop(true);
+    let result = harness.delegate.handle_start_stop(Interaction::Interactive);
     harness_value(std::fs::remove_file(marker))?;
     assert_eq!(
         result,
@@ -369,7 +370,7 @@ fn check_cool_thermal_state(harness: &Harness, files: &IsolatedFiles) -> Option<
         .controls
         .set_awake_mode(AwakeMode::LidClosed);
     assert_eq!(
-        delegate.handle_start_stop(true),
+        delegate.handle_start_stop(Interaction::Interactive),
         Ok(true),
         "start fake finite lid session"
     );
@@ -464,7 +465,10 @@ fn check_teardown(mtm: MainThreadMarker, app: &NSApplication) -> Option<()> {
     let delegate = &*harness.delegate;
     assert!(
         delegate
-            .start_session(Some(Duration::from_secs(60)), false)
+            .start_session(
+                Some(Duration::from_secs(60)),
+                AssertionKind::PreventSystemSleep
+            )
             .is_ok(),
         "start finite teardown fixture"
     );
@@ -1073,9 +1077,9 @@ fn check_finite_session(harness: &Harness) {
     duration_field.setStringValue(&NSString::from_str("15"));
     unit_popup.selectItemAtIndex(UNIT_MINUTES_INDEX);
     assert_eq!(
-        delegate.handle_start_stop(true),
+        delegate.handle_start_stop(Interaction::Interactive),
         Ok(true),
-        "Unexpected value for delegate.handle_start_stop(true)"
+        "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
         error_label.stringValue().to_string(),
@@ -1136,9 +1140,9 @@ fn check_countdown(harness: &Harness) -> Option<()> {
 
     // Stop session
     assert_eq!(
-        delegate.handle_start_stop(true),
+        delegate.handle_start_stop(Interaction::Interactive),
         Ok(false),
-        "Unexpected value for delegate.handle_start_stop(true)"
+        "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
         start_stop_button.title().to_string(),
@@ -1173,9 +1177,9 @@ fn check_indefinite_display(harness: &Harness) -> Option<()> {
         .controls
         .set_awake_mode(AwakeMode::Display);
     assert_eq!(
-        delegate.handle_start_stop(true),
+        delegate.handle_start_stop(Interaction::Interactive),
         Ok(true),
-        "Unexpected value for delegate.handle_start_stop(true)"
+        "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
         start_stop_button.title().to_string(),
@@ -1187,9 +1191,9 @@ fn check_indefinite_display(harness: &Harness) -> Option<()> {
         "Expected condition: !mode_lid_button.isEnabled()"
     );
     assert_eq!(
-        delegate.handle_start_stop(true),
+        delegate.handle_start_stop(Interaction::Interactive),
         Ok(false),
-        "Unexpected value for delegate.handle_start_stop(true)"
+        "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
         start_stop_button.title().to_string(),
@@ -1215,9 +1219,9 @@ fn check_invalid_duration(harness: &Harness) {
     );
     duration_field.setStringValue(&NSString::from_str("invalid_number"));
     assert_eq!(
-        delegate.handle_start_stop(true),
+        delegate.handle_start_stop(Interaction::Interactive),
         Err(String::from(ERROR_DURATION_INVALID)),
-        "Unexpected value for delegate.handle_start_stop(true)"
+        "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
         error_label.stringValue().to_string(),
@@ -1239,9 +1243,9 @@ fn check_unit_selection(harness: &Harness) {
     duration_field.setStringValue(&NSString::from_str("3"));
     unit_popup.selectItemAtIndex(UNIT_HOURS_INDEX);
     assert_eq!(
-        delegate.handle_start_stop(true),
+        delegate.handle_start_stop(Interaction::Interactive),
         Ok(true),
-        "Unexpected value for delegate.handle_start_stop(true)"
+        "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
         error_label.stringValue().to_string(),
@@ -1261,9 +1265,9 @@ fn check_unit_selection(harness: &Harness) {
     duration_field.setStringValue(&NSString::from_str("2"));
     unit_popup.selectItemAtIndex(UNIT_DAYS_INDEX);
     assert_eq!(
-        delegate.handle_start_stop(true),
+        delegate.handle_start_stop(Interaction::Interactive),
         Ok(true),
-        "Unexpected value for delegate.handle_start_stop(true)"
+        "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
         delegate.stop_session().map_err(|error| error.to_string()),
@@ -1295,9 +1299,9 @@ fn check_popover_session(harness: &Harness) -> Option<()> {
         duration_field.setStringValue(&NSString::from_str("10"));
         unit_popup.selectItemAtIndex(UNIT_MINUTES_INDEX);
         assert_eq!(
-            delegate.handle_start_stop(true),
+            delegate.handle_start_stop(Interaction::Interactive),
             Ok(true),
-            "Unexpected value for delegate.handle_start_stop(true)"
+            "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
         );
         assert_eq!(
             start_stop_button.title().to_string(),

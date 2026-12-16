@@ -2,7 +2,8 @@
 #![cfg(test)]
 
 use app::ui::{
-    ICON_ACTIVE, ICON_INACTIVE, TITLE_START, TITLE_STOP, UiProjection, compute_ui_projection,
+    ICON_ACTIVE, ICON_INACTIVE, SessionActivity, TITLE_START, TITLE_STOP, TimeLimit, UiProjection,
+    compute_ui_projection,
 };
 
 #[test]
@@ -45,8 +46,18 @@ fn compute_ui_projection_table() {
     ];
 
     for (is_active, no_time_limit, countdown, expected) in cases {
+        let activity = if is_active {
+            SessionActivity::Active
+        } else {
+            SessionActivity::Idle
+        };
+        let time_limit = if no_time_limit {
+            TimeLimit::Unlimited
+        } else {
+            TimeLimit::Finite
+        };
         assert_eq!(
-            compute_ui_projection(is_active, no_time_limit, countdown.map(str::to_string)),
+            compute_ui_projection(activity, time_limit, countdown.map(str::to_string)),
             expected,
             "Unexpected value for compute_ui_projection(is_active, no_time_limit, countdown.map(str::to_string))"
         );

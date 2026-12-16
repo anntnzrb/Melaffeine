@@ -7,11 +7,12 @@ use std::time::{Duration, SystemTime};
 use crate::environment::AppEnvironment;
 use crate::iokit::IOKitProvider;
 use crate::ipc_server::IpcServer;
-use crate::power::PowerController;
+use crate::power::{AssertionKind, PowerController};
 use crate::ui::{
     AwakeMode, COUNTDOWN_TIMER_TOLERANCE, COUNTDOWN_UPDATE_INTERVAL, ERROR_DURATION_INVALID,
-    MENU_WIDTH, NOTICE_THERMAL_CUTOFF, PopoverControls, THERMAL_CHECK_INTERVAL, TITLE_QUIT,
-    UNIT_DAYS_INDEX, UNIT_MINUTES_INDEX, build_content_view, compute_ui_projection,
+    MENU_WIDTH, NOTICE_THERMAL_CUTOFF, PopoverControls, SessionActivity, THERMAL_CHECK_INTERVAL,
+    TITLE_QUIT, TimeLimit, UNIT_DAYS_INDEX, UNIT_MINUTES_INDEX, build_content_view,
+    compute_ui_projection,
 };
 use app_core::duration::{DurationUnit, format_compact_duration, parse_duration};
 use app_core::ipc::{IpcCommand, IpcResponse, SessionStatus};
@@ -33,6 +34,22 @@ use objc2_foundation::{
 const ERROR_SLEEP_RESTORE_PREFIX: &str = "Couldn't restore normal sleep: ";
 const ERROR_THERMAL_TOO_HOT: &str =
     "Mac is too hot to keep running with the lid closed. Let it cool down and try again.";
+
+/// Who requested a start or stop, which decides whether prompts may be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interaction {
+    /// A user clicked the popover and may answer an administrator prompt.
+    Interactive,
+    /// A remote IPC client; administrator prompts are refused.
+    Remote,
+}
+
+/// Whether a scheduled run-loop timer fires once or repeatedly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimerRepeat {
+    Once,
+    Repeating,
+}
 
 /// Failure to release or install an application sleep-prevention session.
 #[derive(Debug, thiserror::Error)]
@@ -170,7 +187,7 @@ define_class!(
         /// Handles clicks on the primary Start / Stop button.
         #[unsafe(method(startStopClicked:))]
         fn start_stop_clicked(&self, _sender: &NSButton) {
-            if let Err(_displayed_error) = self.handle_start_stop(true) {
+            if let Err(_displayed_error) = self.handle_start_stop(Interaction::Interactive) {
                 // handle_start_stop displays failures at the UI boundary.
             }
         }
@@ -450,15 +467,15 @@ impl AppDelegate {
     ///
     /// # Errors
     /// Returns an inline-displayed message if inputs, authorization, or session startup fail.
-    pub fn handle_start_stop(&self, interactive: bool) -> Result<bool, String> {
-        let result = self.try_start_stop(interactive);
+    pub fn handle_start_stop(&self, interaction: Interaction) -> Result<bool, String> {
+        let result = self.try_start_stop(interaction);
         if let Err(error) = &result {
             self.show_error(error);
         }
         result
     }
 
-    fn try_start_stop(&self, interactive: bool) -> Result<bool, String> {
+    fn try_start_stop(&self, interaction: Interaction) -> Result<bool, String> {
         let (is_active, duration, mode) = self
             .with_state(
                 |state| -> Result<(bool, Option<Duration>, AwakeMode), String> {
@@ -501,30 +518,19 @@ impl AppDelegate {
             Ok(false)
         } else {
             let use_lid = duration.is_some() && mode == AwakeMode::LidClosed;
-            let keep_display = mode == AwakeMode::Display;
+            let kind = if mode == AwakeMode::Display {
+                AssertionKind::PreventDisplaySleep
+            } else {
+                AssertionKind::PreventSystemSleep
+            };
 
-            let environment = &self.ivars().environment;
             let lid_session = if use_lid {
-                if environment.thermal_too_hot() {
-                    return Err(String::from(ERROR_THERMAL_TOO_HOT));
-                }
-                match environment.start_lid() {
-                    Ok(session) => Some(session),
-                    Err(_start_err) => {
-                        if !interactive {
-                            return Err(String::from(
-                                "Open Melaffeine and click Start once to set up lid-closed mode.",
-                            ));
-                        }
-                        environment.authorize()?;
-                        Some(environment.start_lid().map_err(|error| error.to_string())?)
-                    }
-                }
+                Some(self.acquire_lid(interaction)?)
             } else {
                 None
             };
 
-            if let Err(power_err) = self.start_session(duration, keep_display) {
+            if let Err(power_err) = self.start_session(duration, kind) {
                 return match Self::release_lid(lid_session) {
                     Ok(()) => Err(power_err),
                     Err(restore_err) => {
@@ -542,6 +548,26 @@ impl AppDelegate {
             }
 
             Ok(true)
+        }
+    }
+
+    /// Starts lid-closed mode, prompting once for authorization only when interactive.
+    fn acquire_lid(&self, interaction: Interaction) -> Result<crate::lid::LidSession, String> {
+        let environment = &self.ivars().environment;
+        if environment.thermal_too_hot() {
+            return Err(String::from(ERROR_THERMAL_TOO_HOT));
+        }
+        match environment.start_lid() {
+            Ok(session) => Ok(session),
+            Err(_start_err) => {
+                if interaction == Interaction::Remote {
+                    return Err(String::from(
+                        "Open Melaffeine and click Start once to set up lid-closed mode.",
+                    ));
+                }
+                environment.authorize()?;
+                environment.start_lid().map_err(|error| error.to_string())
+            }
         }
     }
 
@@ -567,7 +593,11 @@ impl AppDelegate {
             }
             return Err(source);
         }
-        let timer = self.schedule_timer(THERMAL_CHECK_INTERVAL, true, Self::check_thermal_state);
+        let timer = self.schedule_timer(
+            THERMAL_CHECK_INTERVAL,
+            TimerRepeat::Repeating,
+            Self::check_thermal_state,
+        );
         let mut session = Some(session);
         if self
             .with_state_mut(|state| {
@@ -588,7 +618,7 @@ impl AppDelegate {
         Ok(())
     }
 
-    /// Starts a power assertion session for the specified duration and display setting.
+    /// Starts a power assertion session of the given kind for the specified duration.
     ///
     /// # Errors
     /// Returns a message if state is uninitialized, previous sleep restoration fails,
@@ -596,7 +626,7 @@ impl AppDelegate {
     pub fn start_session(
         &self,
         duration_opt: Option<Duration>,
-        keep_display: bool,
+        kind: AssertionKind,
     ) -> Result<(), String> {
         let lid = self
             .with_state_mut(|state| {
@@ -611,11 +641,7 @@ impl AppDelegate {
             return Err(error.to_string());
         }
         let start_result = self
-            .with_state_mut(|state| {
-                state
-                    .power
-                    .start(duration_opt, keep_display, SystemTime::now())
-            })
+            .with_state_mut(|state| state.power.start(duration_opt, kind, SystemTime::now()))
             .ok_or_else(|| SessionError::StateUnavailable.to_string())?;
 
         if let Err(error) = start_result {
@@ -660,7 +686,7 @@ impl AppDelegate {
             // Toggle when inactive intentionally starts from the current UI control
             // state (duration field, unit popup, radios), so remote toggling
             // reflects what the user last configured in the popover.
-            IpcCommand::Toggle => match self.handle_start_stop(false) {
+            IpcCommand::Toggle => match self.handle_start_stop(Interaction::Remote) {
                 Ok(true) => IpcResponse::Ok(String::from("Started sleep prevention")),
                 Ok(false) => IpcResponse::Ok(String::from("Stopped sleep prevention")),
                 Err(error) => IpcResponse::Err(error),
@@ -669,15 +695,15 @@ impl AppDelegate {
                 duration,
                 keep_display_awake,
             } => {
-                let target_mode = if *keep_display_awake {
-                    AwakeMode::Display
+                let (target_mode, kind) = if *keep_display_awake {
+                    (AwakeMode::Display, AssertionKind::PreventDisplaySleep)
                 } else {
-                    AwakeMode::SystemOnly
+                    (AwakeMode::SystemOnly, AssertionKind::PreventSystemSleep)
                 };
                 self.with_state(|state| {
                     state.controls.set_awake_mode(target_mode);
                 });
-                match self.start_session(*duration, *keep_display_awake) {
+                match self.start_session(*duration, kind) {
                     Ok(()) => {
                         let desc = duration.map_or_else(
                             || String::from("Started indefinite session"),
@@ -690,7 +716,7 @@ impl AppDelegate {
             }
             IpcCommand::Quit => match self.stop_session() {
                 Ok(()) => {
-                    self.schedule_timer(0.05, false, Self::terminate_app);
+                    self.schedule_timer(0.05, TimerRepeat::Once, Self::terminate_app);
                     IpcResponse::Ok(String::from("Terminating"))
                 }
                 Err(error) => {
@@ -759,7 +785,7 @@ impl AppDelegate {
             Some(Some(remaining)) => {
                 let timer = self.schedule_timer(
                     remaining.as_secs_f64(),
-                    false,
+                    TimerRepeat::Once,
                     Self::schedule_expiry_timer,
                 );
                 self.with_state_mut(|state| state.expiry_timer = Some(timer));
@@ -783,7 +809,17 @@ impl AppDelegate {
                 state.controls.no_time_limit_button.state() == NSControlStateValueOn
             };
             let countdown_text = self.format_countdown(ends_at);
-            let projection = compute_ui_projection(active, no_time_limit, countdown_text);
+            let activity = if active {
+                SessionActivity::Active
+            } else {
+                SessionActivity::Idle
+            };
+            let time_limit = if no_time_limit {
+                TimeLimit::Unlimited
+            } else {
+                TimeLimit::Finite
+            };
+            let projection = compute_ui_projection(activity, time_limit, countdown_text);
 
             Self::apply_controls_projection(&state.controls, &projection);
 
@@ -918,7 +954,11 @@ impl AppDelegate {
             return;
         }
 
-        let timer = self.schedule_timer(COUNTDOWN_UPDATE_INTERVAL, true, Self::update_ui);
+        let timer = self.schedule_timer(
+            COUNTDOWN_UPDATE_INTERVAL,
+            TimerRepeat::Repeating,
+            Self::update_ui,
+        );
         timer.setTolerance(COUNTDOWN_TIMER_TOLERANCE);
 
         self.with_state_mut(|state| state.countdown_timer = Some(timer));
@@ -978,8 +1018,14 @@ impl AppDelegate {
     }
 
     /// Schedules an `NSTimer` on the main run loop invoking `action` on a weakly-held delegate.
-    fn schedule_timer(&self, interval: f64, repeats: bool, action: fn(&Self)) -> Retained<NSTimer> {
+    fn schedule_timer(
+        &self,
+        interval: f64,
+        repeat: TimerRepeat,
+        action: fn(&Self),
+    ) -> Retained<NSTimer> {
         let block = self.weak_block::<NSTimer>(action);
+        let repeats = repeat == TimerRepeat::Repeating;
         #[expect(
             unsafe_code,
             reason = "NSTimer construction requires a valid callback block"

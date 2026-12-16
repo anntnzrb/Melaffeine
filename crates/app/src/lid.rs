@@ -193,14 +193,25 @@ impl DiagnosticDrain {
     }
 }
 
-fn diagnostic_read_result(result: io::Result<usize>, cancelled: bool) -> io::Result<Option<usize>> {
+/// Whether the diagnostics drain has been asked to stop waiting for more output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cancellation {
+    Pending,
+    Requested,
+}
+
+fn diagnostic_read_result(
+    result: io::Result<usize>,
+    cancellation: Cancellation,
+) -> io::Result<Option<usize>> {
     match result {
         Ok(0) => Ok(None),
         Ok(count) => Ok(Some(count)),
         Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(Some(0)),
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-            Ok(if cancelled { None } else { Some(0) })
-        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(match cancellation {
+            Cancellation::Requested => None,
+            Cancellation::Pending => Some(0),
+        }),
         Err(error) => Err(error),
     }
 }
@@ -210,20 +221,23 @@ fn drain_diagnostics(mut pipe: ChildStderr, cancel: &PipeReader) -> io::Result<V
     retry_on_intr(|| fcntl_setfl(&pipe, flags | OFlags::NONBLOCK))?;
     let mut retained = Vec::new();
     let mut buffer = [0; 4096];
-    let mut cancelled = false;
+    let mut cancellation = Cancellation::Pending;
     loop {
-        if !cancelled {
+        if cancellation == Cancellation::Pending {
             let mut descriptors = [
                 PollFd::new(&pipe, PollFlags::IN | PollFlags::HUP),
                 PollFd::new(cancel, PollFlags::IN),
             ];
             retry_on_intr(|| poll(&mut descriptors, None))?;
-            let [_, cancellation] = descriptors;
-            cancelled = cancellation
+            let [_, cancellation_fd] = descriptors;
+            if cancellation_fd
                 .revents()
-                .intersects(PollFlags::IN | PollFlags::HUP);
+                .intersects(PollFlags::IN | PollFlags::HUP)
+            {
+                cancellation = Cancellation::Requested;
+            }
         }
-        let count = match diagnostic_read_result(pipe.read(&mut buffer), cancelled)? {
+        let count = match diagnostic_read_result(pipe.read(&mut buffer), cancellation)? {
             None => return Ok(retained),
             Some(0) => continue,
             Some(count) => count,
@@ -529,22 +543,32 @@ mod tests {
 
     #[test]
     fn diagnostic_reads_retry_only_transient_errors() {
-        for cancelled in [false, true] {
+        for cancellation in [Cancellation::Pending, Cancellation::Requested] {
             assert_eq!(
-                diagnostic_read_result(Err(io::Error::from(io::ErrorKind::Interrupted)), cancelled)
-                    .expect("interrupted read must retry"),
+                diagnostic_read_result(
+                    Err(io::Error::from(io::ErrorKind::Interrupted)),
+                    cancellation
+                )
+                .expect("interrupted read must retry"),
                 Some(0),
                 "interruption must never lose diagnostics"
             );
             assert_eq!(
-                diagnostic_read_result(Err(io::Error::from(io::ErrorKind::WouldBlock)), cancelled)
-                    .expect("nonblocking read is not fatal"),
-                if cancelled { None } else { Some(0) },
+                diagnostic_read_result(
+                    Err(io::Error::from(io::ErrorKind::WouldBlock)),
+                    cancellation
+                )
+                .expect("nonblocking read is not fatal"),
+                if cancellation == Cancellation::Requested {
+                    None
+                } else {
+                    Some(0)
+                },
                 "only cancellation allows an empty nonblocking pipe to finish"
             );
             for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::BrokenPipe] {
                 assert_eq!(
-                    diagnostic_read_result(Err(io::Error::from(kind)), cancelled)
+                    diagnostic_read_result(Err(io::Error::from(kind)), cancellation)
                         .expect_err("fatal diagnostics error must propagate")
                         .kind(),
                     kind,
@@ -552,12 +576,12 @@ mod tests {
                 );
             }
             assert_eq!(
-                diagnostic_read_result(Ok(0), cancelled).expect("EOF completes drain"),
+                diagnostic_read_result(Ok(0), cancellation).expect("EOF completes drain"),
                 None,
                 "EOF must finish regardless of cancellation"
             );
             assert_eq!(
-                diagnostic_read_result(Ok(17), cancelled).expect("read retains bytes"),
+                diagnostic_read_result(Ok(17), cancellation).expect("read retains bytes"),
                 Some(17),
                 "available bytes must still be retained after cancellation"
             );
@@ -637,13 +661,19 @@ printf '%s' "$value" > "$state"
         }
     }
 
-    fn noisy_operation(value: &'static str, fail: bool) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Outcome {
+        Succeeds,
+        Fails,
+    }
+
+    fn noisy_operation(value: &'static str, outcome: Outcome) {
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = thread::spawn(move || {
             let fake = FakePower::new();
             fs::write(fake.dir.join(format!("state.noisy-{value}")), "")
                 .expect("mark noisy command");
-            if fail {
+            if outcome == Outcome::Fails {
                 fake.fail(value);
             }
             let result = LidSession::start_with(&fake.command).and_then(LidSession::stop);
@@ -656,7 +686,7 @@ printf '%s' "$value" > "$state"
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("noisy guardian operation must complete within ten seconds");
         worker.join().expect("join noisy operation");
-        if fail {
+        if outcome == Outcome::Fails {
             let error = result.expect_err("noisy command must fail");
             match error {
                 LidError::Enable { detail } => {
@@ -678,17 +708,17 @@ printf '%s' "$value" > "$state"
 
     #[test]
     fn guardian_noisy_enable_completes() {
-        noisy_operation("1", false);
+        noisy_operation("1", Outcome::Succeeds);
     }
 
     #[test]
     fn guardian_noisy_enable_failure_is_bounded() {
-        noisy_operation("1", true);
+        noisy_operation("1", Outcome::Fails);
     }
 
     #[test]
     fn guardian_noisy_reset_failure_is_bounded() {
-        noisy_operation("0", true);
+        noisy_operation("0", Outcome::Fails);
     }
 
     struct StderrHolder {
