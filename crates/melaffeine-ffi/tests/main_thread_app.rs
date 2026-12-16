@@ -275,6 +275,7 @@ fn run_harness() -> Option<()> {
     check_native_popover_close(&harness)?;
     check_popover_focus_log(&harness, &files)?;
     check_thermal_cutoff(&harness, &files)?;
+    check_running_app_lookup();
     check_termination(&harness);
     render_if_requested(&harness)?;
     check_quit(&harness);
@@ -1828,6 +1829,18 @@ fn check_failed_quit(harness: &Harness, files: &IsolatedFiles) -> Option<()> {
     );
     harness_output("Regression: failed-reset Quit returned ERR and left the app alive.");
     Some(())
+}
+
+/// Running-app lookup sees the Dock, which every `AppKit` session runs, and not a fake bundle.
+fn check_running_app_lookup() {
+    assert!(
+        melaffeine_ffi::conflicts::is_running("com.apple.dock"),
+        "the Dock must be visible to running-app lookup"
+    );
+    assert!(
+        !melaffeine_ffi::conflicts::is_running("invalid.melaffeine.not-a-bundle"),
+        "an unknown bundle must not be reported as running"
+    );
 }
 
 fn check_termination(harness: &Harness) {

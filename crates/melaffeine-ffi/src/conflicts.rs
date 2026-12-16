@@ -15,12 +15,42 @@ const COMPETING_APPS: &[(&str, &str)] = &[
 /// Returns the display name of a known third-party sleep prevention utility that is running.
 #[must_use]
 pub fn detect_external_conflict() -> Option<&'static str> {
-    for &(bundle_id, name) in COMPETING_APPS {
-        let bundle_ns = NSString::from_str(bundle_id);
-        let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&bundle_ns);
-        if apps.count() > 0 {
-            return Some(name);
-        }
+    first_running(COMPETING_APPS, is_running)
+}
+
+/// Returns whether any process with this bundle identifier is running in the user session.
+#[must_use]
+pub fn is_running(bundle_id: &str) -> bool {
+    let bundle_ns = NSString::from_str(bundle_id);
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&bundle_ns).count() > 0
+}
+
+/// Returns the name of the first `(bundle id, name)` entry whose bundle is running.
+fn first_running(
+    apps: &[(&str, &'static str)],
+    running: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    apps.iter()
+        .find(|(bundle_id, _)| running(bundle_id))
+        .map(|&(_, name)| name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_running_reports_the_first_running_app_in_order() {
+        assert_eq!(
+            first_running(COMPETING_APPS, |id| id == "com.if.Amphetamine"
+                || id == "com.maclife.lungo"),
+            Some("Amphetamine"),
+            "the earliest running entry wins"
+        );
+        assert_eq!(
+            first_running(COMPETING_APPS, |_| false),
+            None,
+            "nothing is reported when no competitor runs"
+        );
     }
-    None
 }
