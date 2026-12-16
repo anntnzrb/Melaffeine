@@ -13,6 +13,7 @@ use app::ui::{
     TITLE_MODE_SYSTEM, TITLE_NO_TIME_LIMIT, TITLE_START, TITLE_STOP, UNIT_DAYS_INDEX,
     UNIT_HOURS_INDEX, UNIT_MINUTES_INDEX, build_content_view,
 };
+use app::ui::{MENU_WIDTH, PADDING_OUTER};
 use app_core::ipc::{IpcCommand, IpcResponse, SessionStatus};
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, msg_send, sel};
@@ -642,6 +643,14 @@ fn check_initial_controls(mtm: MainThreadMarker) {
         AwakeMode::SystemOnly,
         "Unexpected value for controls.awake_mode()"
     );
+
+    for view in controls.view.subviews() {
+        let frame = view.frame();
+        assert!(
+            frame.origin.x + frame.size.width <= MENU_WIDTH - PADDING_OUTER + 0.5,
+            "every control must end inside the padded popover width: {frame:?}"
+        );
+    }
 
     check_initial_radio_selection(&controls);
 }
@@ -1810,10 +1819,7 @@ fn render_view(harness: &Harness, window: &objc2_app_kit::NSWindow, path: &str) 
     let render_controls = &render_state.as_ref()?.controls;
     let total_h = render_controls.layout_footer();
     let view = &render_controls.view;
-    window.setContentSize(objc2_core_foundation::CGSize::new(
-        app::ui::MENU_WIDTH,
-        total_h,
-    ));
+    window.setContentSize(objc2_core_foundation::CGSize::new(MENU_WIDTH, total_h));
     window.setContentView(Some(view));
     view.layoutSubtreeIfNeeded();
     view.displayIfNeeded();
@@ -1863,10 +1869,7 @@ fn render_if_requested(harness: &Harness) -> Option<()> {
             .as_ref()?
             .controls
             .layout_footer();
-        let win_frame = CGRect::new(
-            CGPoint::new(0.0, 0.0),
-            CGSize::new(app::ui::MENU_WIDTH, initial_h),
-        );
+        let win_frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(MENU_WIDTH, initial_h));
         #[expect(
             unsafe_code,
             reason = "NSWindow initialization requires a main-thread receiver and valid geometry"
