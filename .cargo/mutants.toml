@@ -20,6 +20,9 @@ exclude_re = [
   # Real IOKit assertion release; not observable without system power APIs.
   '^crates/(?:app|melaffeine-ffi)/src/iokit\.rs:\d+:\d+: replace <impl Drop for IOKitAssertion>::drop with \(\)$',
   '^crates/(?:app|melaffeine-ffi)/src/iokit\.rs:\d+:\d+: replace != with == in <impl Drop for IOKitAssertion>::drop$',
+  # Shows the real administrator password prompt and installs a sudoers rule; tests must
+  # never do either. The isolated environment's refusal path is tested instead.
+  '^crates/(?:app|melaffeine-ffi)/src/lid\.rs:\d+:\d+: replace authorize -> Result<\(\), (?:String|AuthorizeError)> with Ok\(\(\)\)$',
   # Runs the real `pmset`/`sudo`; tests must never change system power settings.
   '^crates/(?:app|melaffeine-ffi)/src/lid\.rs:\d+:\d+: replace reset_if_stale -> Result<\(\), LidError> with Ok\(\(\)\)$',
   '^crates/(?:app|melaffeine-ffi)/src/lid\.rs:\d+:\d+: delete ! in reset_if_stale$',
