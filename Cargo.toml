@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/app-core",
     "crates/app",
@@ -9,7 +9,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.98.0"
+rust-version = "1.100" # Kani 0.68 compiles with 1.100.0-nightly, which rejects a 1.100.1 floor
 publish = false
 
 [workspace.metadata.crane]
@@ -48,6 +48,7 @@ let_underscore_drop = "deny"
 trivial_casts = "deny"
 trivial_numeric_casts = "deny"
 unfulfilled_lint_expectations = "deny"  # stale #[expect] fails the build
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(verus_only)"] }  # Kani harnesses and Verus ghost imports
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
@@ -129,6 +130,7 @@ empty_drop = "deny"
 cfg_not_test = "deny"
 ignore_without_reason = "deny"
 non_zero_suggestions = "deny"
+string_add = "deny"
 
 [profile.dev]
 overflow-checks = true

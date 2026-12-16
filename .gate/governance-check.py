@@ -38,6 +38,8 @@ LEXICAL = re.compile(
     r"""//[^\n]*|/\*|\b(?:br|cr|r)(?P<hashes>\#*)"|"|'(?:\\.|[^'\\\n])' """, re.VERBOSE
 )
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+GRAB_BAG_WORDS = frozenset({"helper", "helpers", "misc", "util", "utilities", "utils"})
+GRAB_BAG_NAMES = GRAB_BAG_WORDS | {"common", "shared"}
 
 
 class Options(argparse.Namespace):
@@ -657,7 +659,7 @@ def count_findings(added: list[str], removed: list[str]) -> list[str]:
     errors: list[str] = []
     for pattern, message in [
         (r"#\s*\[\s*(?:tokio::)?test\b", "net loss of #[test] functions"),
-        (r"\bassert(?:_eq|_ne)?!", "net loss of assertions"),
+        (r"\bassert(?:_eq|_ne|_matches)?!", "net loss of assertions"),
     ]:
         if sum(bool(re.search(pattern, line)) for line in removed) > sum(
             bool(re.search(pattern, line)) for line in added
@@ -668,17 +670,54 @@ def count_findings(added: list[str], removed: list[str]) -> list[str]:
 
 def symlink_findings(patterns: list[str]) -> list[str]:
     """Reject every proposed symlink lacking a trusted exact-path/glob approval."""
-    errors: list[str] = []
+    staged = subprocess.run(
+        ["git", "ls-files", "-s", "-z"], check=True, capture_output=True
+    ).stdout
+    entries = [entry.split(b"\t", 1) for entry in staged.split(b"\0") if entry]
+    indexed = {
+        os.fsdecode(path) for meta, path in entries if meta.startswith(b"120000 ")
+    }
+    modules = [
+        os.fsdecode(path) for meta, path in entries if meta.startswith(b"160000 ")
+    ]
+    walked: set[str] = set()
     for folder, directories, files in os.walk(".", followlinks=False):
         directories[:] = [name for name in directories if name != ".git"]
-        for name in [*directories, *files]:
-            path = Path(folder) / name
-            relative = path.as_posix().removeprefix("./")
-            if path.is_symlink() and not any(
-                fnmatch.fnmatchcase(relative, pattern) for pattern in patterns
-            ):
-                errors.append(f"symlink outside allowlist in {relative}")
-    return errors
+        walked.update(
+            (Path(folder) / name).as_posix()
+            for name in [*directories, *files]
+            if (Path(folder) / name).is_symlink()
+        )
+
+    def unapproved(paths: set[str]) -> set[str]:
+        return {
+            path
+            for path in paths
+            if not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+        }
+
+    # Indexed links and submodule content are proposed regardless of ignore rules;
+    # Git also cannot classify paths inside a submodule.
+    rejected = unapproved(indexed) | {
+        path
+        for path in unapproved(walked)
+        if any(path.startswith(f"{module}/") for module in modules)
+    }
+    queried = sorted(unapproved(walked) - rejected)
+    command = ["git", "check-ignore", "-z", "--stdin"]
+    result = subprocess.run(
+        command,
+        input=b"".join(os.fsencode(path) + b"\0" for path in queried),
+        check=False,
+        capture_output=True,
+    )
+    if result.returncode not in (0, 1):
+        raise subprocess.CalledProcessError(
+            result.returncode, command, result.stdout, result.stderr
+        )
+    ignored = {os.fsdecode(path) for path in result.stdout.split(b"\0") if path}
+    rejected.update(path for path in queried if path not in ignored)
+    return [f"symlink outside allowlist in {path}" for path in sorted(rejected)]
 
 
 def proc_macro_findings(
@@ -707,6 +746,120 @@ def proc_macro_findings(
         if any(Path(path).is_relative_to(package) for package in packages)
         and not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
     ]
+
+
+def grab_bag(name: str, *, last: bool = False) -> bool:
+    """Match catch-all words anywhere, and generic names whole or as a suffix."""
+    words = [word for word in re.split(r"[-_0-9]", name.lower()) if word]
+    if words[:1] in (["test"], ["tests"]):
+        return False  # Test support such as `test_util` is scoped by its name.
+    return bool(words) and (
+        any(word in GRAB_BAG_WORDS for word in words)
+        or "_".join(words) in GRAB_BAG_NAMES
+        or (last and words[-1] in GRAB_BAG_NAMES)
+    )
+
+
+def existed(ancestor: str, prefix: str) -> bool:
+    """Report whether a module directory or file already existed at the base."""
+    return any(
+        git("ls-tree", "--name-only", "-z", ancestor, "--", candidate)
+        for candidate in (prefix, f"{prefix}.rs")
+    )
+
+
+def test_support(parts: tuple[str, ...]) -> bool:
+    """Exempt package-level tests/ and benches/, the Rust book's tests/common."""
+    package = parts[: parts.index("src")] if "src" in parts else parts[:-1]
+    return "tests" in package or "benches" in package
+
+
+def declared_modules(source: str) -> Counter[str]:
+    """Count catch-all module declarations, inline or file-backed, in live code."""
+    mask = masked_source(source)
+    pattern = re.compile(r"(?<![\w$])mod\s+(?:r#)?([A-Za-z_]\w*)")
+    names = [match[1] for match in pattern.finditer(mask)]
+    # A macro that emits `mod $name` makes every invocation argument a module name.
+    if re.search(r"(?<![\w$])mod\s+\$", mask):
+        names.extend(re.findall(r"\b\w+\s*!\s*[(\[{]\s*(?:r#)?([A-Za-z_]\w*)", mask))
+    return Counter(name.lower() for name in names if grab_bag(name))
+
+
+def declaration_findings(ancestor: str, path: str) -> list[str]:
+    """Reject newly declared catch-all modules, including inline `mod` blocks."""
+    if test_support(Path(path).parts):
+        return []
+    added = declared_modules(content_at(path)) - declared_modules(
+        show_or_empty(ancestor, path)
+    )
+    return [
+        f"catch-all module declared in {path}: {name}"
+        for name, count in sorted(added.items())
+        for _ in range(count)
+    ]
+
+
+def module_findings(ancestor: str, path: str) -> list[str]:
+    """Reject a new Rust file that introduces a catch-all module name."""
+    parts = Path(path).with_suffix("").parts
+    if test_support(parts):
+        return []
+    # Package directories are judged by their package name, modules below `src`.
+    start = len(parts) - parts[::-1].index("src") if "src" in parts else 0
+    errors: list[str] = []
+    for index, part in enumerate(parts):
+        if index < start or part in {"mod", "lib", "main"} or not grab_bag(part):
+            continue
+        prefix = Path(*parts[: index + 1]).as_posix()
+        if index == len(parts) - 1 or not existed(ancestor, prefix):
+            errors.append(
+                f"catch-all module added in {path}: name it after its concept"
+            )
+            break
+    return errors
+
+
+def package_findings(path: str, before: str) -> list[str]:
+    """Reject a new catch-all package directory, package name, or library name."""
+    try:
+        after = cast("dict[str, object]", tomllib.loads(content_at(path)))
+        old = cast("dict[str, object]", tomllib.loads(before))
+    except tomllib.TOMLDecodeError:
+        return []  # manifest_findings reports invalid TOML and fails closed
+    errors: list[str] = []
+    directory = Path(path).parent.name
+    if not before and grab_bag(directory, last=True):
+        errors.append(f"catch-all package directory in {path}: {directory}")
+    for section in ("package", "lib"):
+        name = table(after, section).get("name")
+        if (
+            isinstance(name, str)
+            and grab_bag(name, last=True)
+            and name != table(old, section).get("name")
+        ):
+            errors.append(f"catch-all {section} name in {path}: {name}")
+    return errors
+
+
+def layout_findings(ancestor: str, paths: list[str], patterns: list[str]) -> list[str]:
+    """Reject new catch-all modules and packages; existing layouts stay as they are."""
+    errors: list[str] = []
+    for path in paths:
+        file = Path(path)
+        # Deleted paths, directories, and submodule gitlinks hold no layout.
+        if (
+            any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+            or file.is_symlink()
+            or not file.is_file()
+        ):
+            continue
+        if path.endswith(".rs"):
+            if not show_or_empty(ancestor, path):
+                errors.extend(module_findings(ancestor, path))
+            errors.extend(declaration_findings(ancestor, path))
+        elif file.name == "Cargo.toml":
+            errors.extend(package_findings(path, show_or_empty(ancestor, path)))
+    return errors
 
 
 def build_script_findings(
@@ -749,6 +902,7 @@ def findings(base: str) -> list[str]:
         if line.strip() and not line.lstrip().startswith("#")
     ]
     errors.extend(build_script_findings(paths, patterns))
+    errors.extend(layout_findings(ancestor, paths, patterns))
     errors.extend(symlink_findings(patterns))
     errors.extend(proc_macro_findings(ancestor, paths, patterns))
     all_added: list[str] = []

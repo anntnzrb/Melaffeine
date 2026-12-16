@@ -143,7 +143,12 @@ pub fn open_instance_lock(path: &Path) -> Result<fs::File, LockError> {
         path: path.to_path_buf(),
         source,
     })?;
-    if !valid_lock(metadata.is_file(), metadata.uid(), effective_uid()) {
+    let kind = if metadata.is_file() {
+        EntryKind::RegularFile
+    } else {
+        EntryKind::Other
+    };
+    if !valid_lock(kind, metadata.uid(), effective_uid()) {
         return Err(LockError::Invalid {
             path: path.to_path_buf(),
         });
@@ -151,8 +156,15 @@ pub fn open_instance_lock(path: &Path) -> Result<fs::File, LockError> {
     Ok(file)
 }
 
-const fn valid_lock(is_file: bool, uid: u32, euid: u32) -> bool {
-    is_file && uid == euid
+/// Filesystem object kind observed on an opened lock descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EntryKind {
+    RegularFile,
+    Other,
+}
+
+const fn valid_lock(kind: EntryKind, uid: u32, euid: u32) -> bool {
+    matches!(kind, EntryKind::RegularFile) && uid == euid
 }
 
 const fn needs_tightening(mode: u32) -> bool {
@@ -183,14 +195,14 @@ mod tests {
 
     #[test]
     fn lock_validation_requires_both_regular_file_and_current_owner() {
-        for (is_file, uid, expected) in [
-            (true, 501, true),
-            (true, 502, false),
-            (false, 501, false),
-            (false, 502, false),
+        for (kind, uid, expected) in [
+            (EntryKind::RegularFile, 501, true),
+            (EntryKind::RegularFile, 502, false),
+            (EntryKind::Other, 501, false),
+            (EntryKind::Other, 502, false),
         ] {
             assert_eq!(
-                valid_lock(is_file, uid, 501),
+                valid_lock(kind, uid, 501),
                 expected,
                 "only a regular file owned by the effective user is a valid lock"
             );

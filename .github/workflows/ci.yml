@@ -17,7 +17,7 @@ concurrency:
 jobs:
   check:
     name: Nix Flake & Workspace Check (Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - name: Checkout repository
@@ -35,7 +35,7 @@ jobs:
         run: nix build .#cli
 
   gates:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Checkout repository
@@ -56,7 +56,7 @@ jobs:
 
   governance:
     if: github.event_name == 'pull_request'
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Checkout repository
@@ -75,7 +75,7 @@ jobs:
 
   mutants:
     if: github.event_name == 'pull_request'
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - name: Checkout repository
@@ -95,3 +95,44 @@ jobs:
           chmod 700 "$RUNNER_TEMP/cap-lints-rustc"
           git diff "origin/${BASE_REF}...HEAD" > "$RUNNER_TEMP/pr.diff"
           nix develop -c cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --test-tool nextest --output "$RUNNER_TEMP"
+
+  kani:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      KANI_VERSION: 0.68.0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version "$KANI_VERSION"
+          cargo kani setup
+      - name: Prove bounded harnesses
+        run: cargo kani --workspace
+
+  verus:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      VERUS_RELEASE: 0.2026.12.13.c2ee748
+      VERUS_SHA256: cd4dadc450ecead8bc9b52a7e14f8da43d9d38d4fc57f157a23fc06a08afa6e3
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Verus
+        run: |
+          zip="verus-${VERUS_RELEASE}-arm64-macos.zip"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$zip" \
+            "https://github.com/verus-lang/verus/releases/download/release/${VERUS_RELEASE}/$zip"
+          printf '%s  %s\n' "$VERUS_SHA256" "$RUNNER_TEMP/$zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/$zip" -d "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/verus-arm64-macos" >> "$GITHUB_PATH"
+          printf 'VERUS_Z3_PATH=%s\n' "$RUNNER_TEMP/verus-arm64-macos/z3" >> "$GITHUB_ENV"
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Verify specifications
+        run: cargo verus verify --workspace --locked --fwd-verus-args-to roots -- --no-cheating

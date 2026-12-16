@@ -5,7 +5,7 @@
     let
       rustToolchain = inputs.fenix.packages.${system}.fromToolchainFile {
         file = ../../rust-toolchain.toml;
-        sha256 = "sha256-P30Tm3O7vQAE725YtDCDHGjNrSsfZO4us11UwJGZSJo=";
+        sha256 = "sha256-W3A3rtdDaQW5yOvFr5JVTfngRUCKKUqPCPIW/3aH0nM=";
       };
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain rustToolchain;
       plistFilter =

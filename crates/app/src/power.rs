@@ -105,7 +105,7 @@ impl<P: AssertionProvider> PowerController<P> {
         self.session.as_ref().and_then(|s| s.ends_at)
     }
 
-    /// Starts a power assertion session.
+    /// Starts a power assertion session of the given kind.
     ///
     /// If an existing session is active, it is stopped (and its handle dropped)
     /// before attempting to acquire the new assertion.
@@ -118,15 +118,10 @@ impl<P: AssertionProvider> PowerController<P> {
     pub fn start(
         &mut self,
         duration: Option<Duration>,
-        keep_display_awake: bool,
+        kind: AssertionKind,
         now: SystemTime,
     ) -> Result<(), PowerError> {
         self.stop();
-        let kind = if keep_display_awake {
-            AssertionKind::PreventDisplaySleep
-        } else {
-            AssertionKind::PreventSystemSleep
-        };
         let ends_at = duration
             .map(|d| now.checked_add(d).ok_or(PowerError::DurationOverflow))
             .transpose()?;

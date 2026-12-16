@@ -161,7 +161,7 @@ fn start_configures_session_parameters() {
         let mut controller = PowerController::new(mock.clone());
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
 
-        let result = controller.start(duration, keep_display, now);
+        let result = controller.start(duration, expected_kind, now);
         assert_eq!(result, Ok(()), "Unexpected value for result");
         assert!(
             controller.is_active(),
@@ -193,7 +193,7 @@ fn start_with_zero_duration_is_active_with_ends_at_equal_to_start() {
     let mut controller = PowerController::new(mock.clone());
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
 
-    let result = controller.start(Some(Duration::ZERO), false, now);
+    let result = controller.start(Some(Duration::ZERO), AssertionKind::PreventSystemSleep, now);
     assert_eq!(result, Ok(()), "Unexpected value for result");
     assert!(
         controller.is_active(),
@@ -219,9 +219,13 @@ fn start_replaces_existing_session_before_acquiring_new() {
     let now2 = SystemTime::UNIX_EPOCH + Duration::from_mins(16_675);
 
     assert_eq!(
-        controller.start(Some(Duration::from_hours(1)), false, now1),
+        controller.start(
+            Some(Duration::from_hours(1)),
+            AssertionKind::PreventSystemSleep,
+            now1
+        ),
         Ok(()),
-        "Unexpected value for controller .start(Some(Duration::from_hours(1)), false, now1)"
+        "Unexpected value for controller .start(Some(Duration::from_hours(1)), AssertionKind::PreventSystemSleep, now1)"
     );
     assert_eq!(
         mock.active_count(),
@@ -230,9 +234,13 @@ fn start_replaces_existing_session_before_acquiring_new() {
     );
 
     assert_eq!(
-        controller.start(Some(Duration::from_hours(2)), true, now2),
+        controller.start(
+            Some(Duration::from_hours(2)),
+            AssertionKind::PreventDisplaySleep,
+            now2
+        ),
         Ok(()),
-        "Unexpected value for controller .start(Some(Duration::from_hours(2)), true, now2)"
+        "Unexpected value for controller .start(Some(Duration::from_hours(2)), AssertionKind::PreventDisplaySleep, now2)"
     );
     assert_eq!(
         mock.active_count(),
@@ -269,9 +277,13 @@ fn stop_releases_assertion_and_clears_timestamps() {
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
 
     assert_eq!(
-        controller.start(Some(Duration::from_hours(1)), false, now),
+        controller.start(
+            Some(Duration::from_hours(1)),
+            AssertionKind::PreventSystemSleep,
+            now
+        ),
         Ok(()),
-        "Unexpected value for controller .start(Some(Duration::from_hours(1)), false, now)"
+        "Unexpected value for controller .start(Some(Duration::from_hours(1)), AssertionKind::PreventSystemSleep, now)"
     );
     assert!(
         controller.is_active(),
@@ -352,9 +364,13 @@ fn controller_drop_releases_active_assertion() {
     {
         let mut controller = PowerController::new(mock.clone());
         assert_eq!(
-            controller.start(Some(Duration::from_hours(1)), false, now),
+            controller.start(
+                Some(Duration::from_hours(1)),
+                AssertionKind::PreventSystemSleep,
+                now
+            ),
             Ok(()),
-            "Unexpected value for controller .start(Some(Duration::from_hours(1)), false, now)"
+            "Unexpected value for controller .start(Some(Duration::from_hours(1)), AssertionKind::PreventSystemSleep, now)"
         );
         assert!(
             controller.is_active(),
@@ -409,7 +425,11 @@ fn failed_acquisition_leaves_controller_inactive_and_returns_error() {
     let mut controller = PowerController::new(mock.clone());
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
 
-    let result = controller.start(Some(Duration::from_hours(1)), false, now);
+    let result = controller.start(
+        Some(Duration::from_hours(1)),
+        AssertionKind::PreventSystemSleep,
+        now,
+    );
     assert_eq!(
         result,
         Err(PowerError::AcquisitionFailed(-1)),
@@ -446,9 +466,13 @@ fn failed_acquisition_after_active_session_stops_previous_and_leaves_inactive() 
     let now2 = SystemTime::UNIX_EPOCH + Duration::from_mins(16_675);
 
     assert_eq!(
-        controller.start(Some(Duration::from_hours(1)), false, now1),
+        controller.start(
+            Some(Duration::from_hours(1)),
+            AssertionKind::PreventSystemSleep,
+            now1
+        ),
         Ok(()),
-        "Unexpected value for controller .start(Some(Duration::from_hours(1)), false, now1)"
+        "Unexpected value for controller .start(Some(Duration::from_hours(1)), AssertionKind::PreventSystemSleep, now1)"
     );
     assert!(
         controller.is_active(),
@@ -458,7 +482,11 @@ fn failed_acquisition_after_active_session_stops_previous_and_leaves_inactive() 
     // Make next acquisition fail with code 100
     mock.set_fail_code(100);
 
-    let result = controller.start(Some(Duration::from_mins(30)), true, now2);
+    let result = controller.start(
+        Some(Duration::from_mins(30)),
+        AssertionKind::PreventDisplaySleep,
+        now2,
+    );
     assert_eq!(
         result,
         Err(PowerError::AcquisitionFailed(100)),
@@ -500,7 +528,7 @@ fn duration_overflow_leaves_controller_inactive() {
     let mut controller = PowerController::new(mock.clone());
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
 
-    let result = controller.start(Some(Duration::MAX), false, now);
+    let result = controller.start(Some(Duration::MAX), AssertionKind::PreventSystemSleep, now);
     assert_eq!(
         result,
         Err(PowerError::DurationOverflow),
