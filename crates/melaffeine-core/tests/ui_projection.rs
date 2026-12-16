@@ -1,7 +1,7 @@
 //! Behavioral integration tests for ui projection.
 #![cfg(test)]
 
-use app::ui::{
+use melaffeine_core::presentation::{
     ICON_ACTIVE, ICON_INACTIVE, SessionActivity, TITLE_START, TITLE_STOP, TimeLimit, UiProjection,
     compute_ui_projection,
 };

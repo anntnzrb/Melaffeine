@@ -10,6 +10,9 @@ exclude_re = [
   '^crates/melaffeine-ffi/src/launch\.rs:\d+:\d+: replace run -> ExitCode with Default::default\(\)$',
   # The CLI entry parses real process arguments and talks to the live app socket.
   '^crates/melaffeine-cli/src/lib\.rs:\d+:\d+: replace run -> ExitCode with Default::default\(\)$',
+  # Equivalent: the reply is read through `take(MAX_FRAME_BYTES + 1)`, so a line is never
+  # longer than MAX_FRAME_BYTES + 1 and `len > MAX_FRAME_BYTES` equals `len == MAX_FRAME_BYTES + 1`.
+  '^crates/melaffeine-core/src/ipc\.rs:\d+:\d+: replace > with == in exchange$',
   # Terminates the process / runs a blocking NSMenu tracking loop.
   '^crates/(?:app|melaffeine-ffi)/src/app_delegate\.rs:\d+:\d+: replace AppDelegate::terminate_app with \(\)$',
   '^crates/(?:app|melaffeine-ffi)/src/app_delegate\.rs:\d+:\d+: replace AppDelegate::show_context_menu with \(\)$',

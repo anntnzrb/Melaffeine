@@ -7,16 +7,18 @@ use std::time::{Duration, SystemTime};
 use crate::environment::AppEnvironment;
 use crate::iokit::IOKitProvider;
 use crate::ipc_server::IpcServer;
-use crate::power::{AssertionKind, PowerController};
 use crate::ui::{
-    AwakeMode, COUNTDOWN_TIMER_TOLERANCE, COUNTDOWN_UPDATE_INTERVAL, ERROR_DURATION_INVALID,
-    MENU_WIDTH, NOTICE_THERMAL_CUTOFF, PopoverControls, SessionActivity, THERMAL_CHECK_INTERVAL,
-    TITLE_QUIT, TimeLimit, UNIT_DAYS_INDEX, UNIT_MINUTES_INDEX, build_content_view,
-    compute_ui_projection,
+    COUNTDOWN_TIMER_TOLERANCE, COUNTDOWN_UPDATE_INTERVAL, ERROR_DURATION_INVALID, MENU_WIDTH,
+    NOTICE_THERMAL_CUTOFF, PopoverControls, THERMAL_CHECK_INTERVAL, TITLE_QUIT, UNIT_DAYS_INDEX,
+    UNIT_MINUTES_INDEX, build_content_view,
 };
-use app_core::duration::{DurationUnit, format_compact_duration, parse_duration};
-use app_core::ipc::{IpcCommand, IpcResponse, SessionStatus};
 use block2::RcBlock;
+use melaffeine_core::duration::{DurationUnit, format_compact_duration, parse_duration};
+use melaffeine_core::ipc::{IpcCommand, IpcResponse, SessionStatus};
+use melaffeine_core::power::{AssertionKind, PowerController};
+use melaffeine_core::presentation::{
+    AwakeMode, SessionActivity, TimeLimit, UiProjection, compute_ui_projection,
+};
 use objc2::encode::RefEncode;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -868,7 +870,7 @@ impl AppDelegate {
         }
     }
 
-    fn apply_controls_projection(controls: &PopoverControls, projection: &crate::ui::UiProjection) {
+    fn apply_controls_projection(controls: &PopoverControls, projection: &UiProjection) {
         controls
             .start_stop_button
             .setTitle(&NSString::from_str(projection.start_stop_title));

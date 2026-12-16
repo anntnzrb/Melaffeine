@@ -1,0 +1,18 @@
+[package]
+name = "melaffeine-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "melaffeine"
+path = "src/main.rs"
+
+[dependencies]
+melaffeine-core = { workspace = true }
+clap = { workspace = true }
+thiserror.workspace = true
+
+[lints]
+workspace = true

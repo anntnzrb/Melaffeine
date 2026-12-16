@@ -14,10 +14,11 @@ User-facing behavior:
 - popover height dynamically computed from content layout
 - no persisted active state after quit/reboot
 ## Architecture & Data Flow
-Melaffeine is structured as a three-crate Cargo workspace:
-- `crates/app-core`: Pure domain logic with `#![forbid(unsafe_code)]`. Contains duration parsing (`DurationUnit`, `parse_duration`), compact minute formatting (`format_compact_duration`), and shared IPC protocol types (`IpcCommand`, `IpcResponse`).
-- `crates/app`: Native macOS AppKit application binary (`Melaffeine`). Contains the `NSApplicationDelegate` lifecycle, UI view construction, `UiProjection` state modeling, `PowerController` assertion management, Apple framework adapters (`IOKitProvider`), and the Unix socket IPC server.
-- `crates/cli`: Command-line controller binary (`melaffeine`) powered by `clap`. Connects to the running AppKit app via Unix domain socket.
+Melaffeine is structured as a four-crate Cargo workspace:
+- `crates/melaffeine-core`: Sans-I/O domain logic with `#![forbid(unsafe_code)]`. Contains duration parsing (`DurationUnit`, `parse_duration`), compact minute formatting (`format_compact_duration`), the IPC protocol and framing (`IpcCommand`, `IpcResponse`, `exchange`), runtime path layout, `PowerController` session ownership, and the `UiProjection` presentation model. It never touches `std::fs`, `std::net`, `std::process`, or `std::env`.
+- `crates/melaffeine-ffi`: The only crate with unsafe code, confined to `.gate/escape-hatch-paths`. Contains the `NSApplicationDelegate` lifecycle, AppKit view construction, Apple framework adapters (`IOKitProvider`), lid-closed mode, the runtime directory and instance lock, the Unix socket IPC server, and `launch::run`.
+- `crates/melaffeine`: Thin `Melaffeine` menu-bar binary that installs diagnostics and calls `melaffeine_ffi::launch::run`.
+- `crates/melaffeine-cli`: Command-line controller (`melaffeine` binary, logic in its library) powered by `clap`. Connects to the running AppKit app via Unix domain socket.
 
 High-level flow:
 
@@ -34,7 +35,7 @@ Key patterns:
 - `AppDelegate` is the UI and lifecycle coordinator, strictly constrained to the main thread with `MainThreadMarker` / `MainThreadOnly`.
 - `PowerController` is generic over `AssertionProvider` (RAII handle drop semantics) and manages active session timestamps and display mode.
 - `UiProjection` computes UI presentation state purely and deterministically from model state.
-- Unsafe code is strictly forbidden in `app-core` and isolated to narrow, documented Apple framework adapters in `app`.
+- Unsafe code is strictly forbidden outside `melaffeine-ffi`, where it is isolated to narrow, documented Apple framework adapters.
 - No `Arc<Mutex<_>>`, no async runtime, no thread pools. Main run loop timers (`NSTimer`) handle finite expiry and countdown ticks. The IPC server uses a single background accept thread that dispatches each command synchronously onto the main queue (dispatch2) — no thread pool, no polling timer.
 - No persisted runtime state. Active sessions die with the process.
 - Lid-closed mode (`lid.rs`): finite-timer-only option backed by a one-time macOS administrator prompt that installs `/etc/sudoers.d/melaffeine` for passwordless `pmset -a disablesleep {1|0}`, a `LidSession` RAII guard + crash watchdog child process that resets sleep instantly on process termination via pipe EOF (`read _`), and a 30-second thermal guard that turns lid-closed mode off and resets UI mode to SystemOnly if `NSProcessInfo.thermalState` reaches Serious or Critical.
@@ -42,9 +43,10 @@ Key patterns:
 ## Key Directories
 
 ```text
-crates/app-core/         Pure Rust duration domain logic and unit tests
-crates/app/              Native macOS AppKit application, IOKit adapters, UI, and integration tests
-crates/cli/              CLI controller binary (melaffeine) powered by clap
+crates/melaffeine-core/  Sans-I/O domain logic, protocol, session and presentation models, and tests
+crates/melaffeine-ffi/   Native macOS AppKit, IOKit, lid, runtime directory, IPC server, and integration tests
+crates/melaffeine/       Thin Melaffeine.app binary entry point
+crates/melaffeine-cli/   CLI controller (melaffeine) powered by clap
 Resources/               Checked-in Info.plist and app bundle metadata
 nix/parts/               Modular flake parts (packages, checks, dev shell, toolchain, formatting)
 ```
@@ -94,18 +96,21 @@ just clean                   # remove target, result, and generated bundle artif
 ```text
 Cargo.toml                               Workspace manifest & lint configuration
 clippy.toml                              Clippy configuration
-crates/app-core/src/lib.rs               Core domain entry point
-crates/app-core/src/duration.rs          Duration parsing and compact formatting
-crates/app-core/src/ipc.rs               Shared IPC protocol types, framing, and client
-crates/app/src/main.rs                   App entry point & NSApplication bootstrap
-crates/app/src/app_delegate.rs           NSApplicationDelegate & AppKit lifecycle
-crates/app/src/ui.rs                     Popover UI layout & UiProjection
-crates/app/src/power.rs                  PowerController & assertion session model
-crates/app/src/ipc_server.rs             Unix domain socket IPC listener and dispatcher
-crates/app/src/conflicts.rs              Conflicting assertion detection
-crates/app/src/iokit.rs                  IOKit assertion provider adapter
-crates/app/src/lid.rs                    Lid-closed mode, sudoers setup, and watchdog
-crates/cli/src/main.rs                   CLI controller entry point
+crates/melaffeine-core/src/lib.rs        Core domain entry point
+crates/melaffeine-core/src/duration.rs   Duration parsing and compact formatting
+crates/melaffeine-core/src/ipc.rs        IPC protocol types, framing, exchange, and runtime path layout
+crates/melaffeine-core/src/power.rs      PowerController & assertion session model
+crates/melaffeine-core/src/presentation.rs  Awake modes and UiProjection
+crates/melaffeine/src/main.rs            App entry point
+crates/melaffeine-ffi/src/launch.rs      Single-instance bootstrap & NSApplication run loop
+crates/melaffeine-ffi/src/app_delegate.rs  NSApplicationDelegate & AppKit lifecycle
+crates/melaffeine-ffi/src/ui.rs          Popover UI layout
+crates/melaffeine-ffi/src/runtime_dir.rs Runtime directory, instance lock, and socket path on disk
+crates/melaffeine-ffi/src/ipc_server.rs  Unix domain socket IPC listener and dispatcher
+crates/melaffeine-ffi/src/conflicts.rs   Conflicting assertion detection
+crates/melaffeine-ffi/src/iokit.rs       IOKit assertion provider adapter
+crates/melaffeine-ffi/src/lid.rs         Lid-closed mode, sudoers setup, and watchdog
+crates/melaffeine-cli/src/lib.rs         CLI controller logic
 Resources/Info.plist                     Bundle Info.plist definition
 justfile                                 Primary command runner (POSIX /bin/sh)
 flake.nix                                Pinned Nix flake using flake-parts, crane, fenix (stable toolchain)

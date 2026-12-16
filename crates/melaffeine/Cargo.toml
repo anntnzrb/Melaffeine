@@ -1,17 +1,18 @@
 [package]
-name = "melaffeine-cli"
+name = "melaffeine"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "melaffeine"
+name = "Melaffeine"
 path = "src/main.rs"
 
 [dependencies]
-app-core = { workspace = true }
-clap = { workspace = true }
+melaffeine-ffi.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

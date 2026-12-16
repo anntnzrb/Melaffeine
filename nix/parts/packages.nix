@@ -24,7 +24,7 @@
         // {
           inherit cargoArtifacts;
           pname = "melaffeine";
-          cargoExtraArgs = "--package app --bin Melaffeine";
+          cargoExtraArgs = "--package melaffeine --bin Melaffeine";
           postInstall = ''
             mkdir -p $out/Applications/Melaffeine.app/Contents/MacOS
             mv $out/bin/Melaffeine $out/Applications/Melaffeine.app/Contents/MacOS/Melaffeine

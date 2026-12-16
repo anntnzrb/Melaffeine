@@ -5,16 +5,17 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime};
 
-use app::app_delegate::{AppDelegate, Interaction};
-use app::environment::{AppEnvironment, ThermalSource};
-use app::power::AssertionKind;
-use app::ui::{
-    AwakeMode, DEFAULT_DURATION_TEXT, ERROR_DURATION_INVALID, TITLE_MODE_DISPLAY, TITLE_MODE_LID,
-    TITLE_MODE_SYSTEM, TITLE_NO_TIME_LIMIT, TITLE_START, TITLE_STOP, UNIT_DAYS_INDEX,
-    UNIT_HOURS_INDEX, UNIT_MINUTES_INDEX, build_content_view,
+use melaffeine_core::ipc::{IpcCommand, IpcResponse, SessionStatus};
+use melaffeine_core::power::AssertionKind;
+use melaffeine_core::presentation::{AwakeMode, TITLE_START, TITLE_STOP};
+use melaffeine_ffi::app_delegate::{AppDelegate, Interaction};
+use melaffeine_ffi::environment::{AppEnvironment, ThermalSource};
+use melaffeine_ffi::ui::{
+    DEFAULT_DURATION_TEXT, ERROR_DURATION_INVALID, TITLE_MODE_DISPLAY, TITLE_MODE_LID,
+    TITLE_MODE_SYSTEM, TITLE_NO_TIME_LIMIT, UNIT_DAYS_INDEX, UNIT_HOURS_INDEX, UNIT_MINUTES_INDEX,
+    build_content_view,
 };
-use app::ui::{MENU_WIDTH, PADDING_OUTER};
-use app_core::ipc::{IpcCommand, IpcResponse, SessionStatus};
+use melaffeine_ffi::ui::{MENU_WIDTH, PADDING_OUTER};
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
@@ -655,7 +656,7 @@ fn check_initial_controls(mtm: MainThreadMarker) {
 
     check_initial_radio_selection(&controls);
 }
-fn check_initial_radio_selection(controls: &app::ui::PopoverControls) {
+fn check_initial_radio_selection(controls: &melaffeine_ffi::ui::PopoverControls) {
     // Test exclusive radio selection updates
     controls.set_awake_mode(AwakeMode::Display);
     assert_eq!(
@@ -1730,7 +1731,7 @@ fn check_busy_state(harness: &Harness) -> Option<()> {
     assert!(
         matches!(
             delegate.stop_session(),
-            Err(app::app_delegate::SessionError::StateUnavailable)
+            Err(melaffeine_ffi::app_delegate::SessionError::StateUnavailable)
         ),
         "typed stop must reject borrowed state"
     );

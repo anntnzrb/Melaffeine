@@ -13,8 +13,9 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use app_core::ipc::{IpcCommand, IpcResponse, MAX_FRAME_BYTES, effective_uid, send_command};
+use crate::runtime_dir::effective_uid;
 use dispatch2::MainThreadBound;
+use melaffeine_core::ipc::{IpcCommand, IpcResponse, MAX_FRAME_BYTES, exchange};
 use objc2::MainThreadMarker;
 
 /// Bound for each IPC write and live-owner probe.
@@ -49,6 +50,14 @@ fn remove_socket_file(path: &Path) -> io::Result<SocketRemoval> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(SocketRemoval::Missing),
         Err(error) => Err(error),
     }
+}
+
+/// Connects to `path` with bounded read and write timeouts and exchanges one command.
+fn send_command(path: &Path, command: &IpcCommand, timeout: Duration) -> io::Result<IpcResponse> {
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    exchange(&mut stream, command)
 }
 
 /// Probes whether a live IPC owner still answers STATUS on `path`.

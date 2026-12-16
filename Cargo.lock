@@ -53,33 +53,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "app"
-version = "0.1.0"
-dependencies = [
- "app",
- "app-core",
- "block2",
- "dispatch2",
- "objc2",
- "objc2-app-kit",
- "objc2-core-foundation",
- "objc2-foundation",
- "objc2-io-kit",
- "rustix",
- "thiserror",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "app-core"
-version = "0.1.0"
-dependencies = [
- "rustix",
- "thiserror",
-]
-
-[[package]]
 name = "bitflags"
 version = "2.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -199,11 +172,47 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
-name = "melaffeine-cli"
-version = "0.1.0"
+name = "melaffeine"
+version = "0.0.0"
 dependencies = [
- "app-core",
+ "melaffeine-ffi",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "melaffeine-cli"
+version = "0.0.0"
+dependencies = [
  "clap",
+ "melaffeine-core",
+ "thiserror",
+]
+
+[[package]]
+name = "melaffeine-core"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "melaffeine-ffi"
+version = "0.0.0"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "melaffeine-core",
+ "melaffeine-ffi",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-io-kit",
+ "rustix",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

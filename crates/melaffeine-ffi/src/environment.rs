@@ -49,7 +49,7 @@ impl AppEnvironment {
     /// Selects the normal macOS paths, power commands, and safety checks.
     #[must_use]
     pub fn system() -> Self {
-        let ipc_socket = match app_core::ipc::socket_path() {
+        let ipc_socket = match crate::runtime_dir::socket_path() {
             Ok(path) => Some(path),
             Err(error) => {
                 tracing::warn!(%error, "failed to locate IPC socket");
