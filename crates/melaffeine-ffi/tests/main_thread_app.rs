@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use melaffeine_core::ipc::{IpcCommand, IpcResponse, SessionStatus};
 use melaffeine_core::power::AssertionKind;
 use melaffeine_core::presentation::{AwakeMode, TITLE_START, TITLE_STOP};
-use melaffeine_ffi::app_delegate::{AppDelegate, Interaction};
+use melaffeine_ffi::app_delegate::{AppDelegate, Interaction, SessionChange};
 use melaffeine_ffi::environment::{AppEnvironment, ThermalSource};
 use melaffeine_ffi::ui::{
     DEFAULT_DURATION_TEXT, ERROR_DURATION_INVALID, TITLE_MODE_DISPLAY, TITLE_MODE_LID,
@@ -343,7 +343,10 @@ fn check_interactive_authorization(harness: &Harness, files: &IsolatedFiles) -> 
         .set_awake_mode(AwakeMode::LidClosed);
     let marker = files.dir.join("state.fail-1");
     harness_value(std::fs::write(&marker, ""))?;
-    let result = harness.delegate.handle_start_stop(Interaction::Interactive);
+    let result = harness
+        .delegate
+        .handle_start_stop(Interaction::Interactive)
+        .map_err(|error| error.to_string());
     harness_value(std::fs::remove_file(marker))?;
     assert_eq!(
         result,
@@ -373,8 +376,10 @@ fn check_cool_thermal_state(harness: &Harness, files: &IsolatedFiles) -> Option<
         .controls
         .set_awake_mode(AwakeMode::LidClosed);
     assert_eq!(
-        delegate.handle_start_stop(Interaction::Interactive),
-        Ok(true),
+        delegate
+            .handle_start_stop(Interaction::Interactive)
+            .map_err(|error| error.to_string()),
+        Ok(SessionChange::Started),
         "start fake finite lid session"
     );
     delegate
@@ -1088,8 +1093,10 @@ fn check_finite_session(harness: &Harness) {
     duration_field.setStringValue(&NSString::from_str("15"));
     unit_popup.selectItemAtIndex(UNIT_MINUTES_INDEX);
     assert_eq!(
-        delegate.handle_start_stop(Interaction::Interactive),
-        Ok(true),
+        delegate
+            .handle_start_stop(Interaction::Interactive)
+            .map_err(|error| error.to_string()),
+        Ok(SessionChange::Started),
         "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
@@ -1172,8 +1179,10 @@ fn check_countdown(harness: &Harness) -> Option<()> {
 
     // Stop session
     assert_eq!(
-        delegate.handle_start_stop(Interaction::Interactive),
-        Ok(false),
+        delegate
+            .handle_start_stop(Interaction::Interactive)
+            .map_err(|error| error.to_string()),
+        Ok(SessionChange::Stopped),
         "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
@@ -1209,8 +1218,10 @@ fn check_indefinite_display(harness: &Harness) -> Option<()> {
         .controls
         .set_awake_mode(AwakeMode::Display);
     assert_eq!(
-        delegate.handle_start_stop(Interaction::Interactive),
-        Ok(true),
+        delegate
+            .handle_start_stop(Interaction::Interactive)
+            .map_err(|error| error.to_string()),
+        Ok(SessionChange::Started),
         "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
@@ -1223,8 +1234,10 @@ fn check_indefinite_display(harness: &Harness) -> Option<()> {
         "Expected condition: !mode_lid_button.isEnabled()"
     );
     assert_eq!(
-        delegate.handle_start_stop(Interaction::Interactive),
-        Ok(false),
+        delegate
+            .handle_start_stop(Interaction::Interactive)
+            .map_err(|error| error.to_string()),
+        Ok(SessionChange::Stopped),
         "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
@@ -1251,7 +1264,9 @@ fn check_invalid_duration(harness: &Harness) {
     );
     duration_field.setStringValue(&NSString::from_str("invalid_number"));
     assert_eq!(
-        delegate.handle_start_stop(Interaction::Interactive),
+        delegate
+            .handle_start_stop(Interaction::Interactive)
+            .map_err(|error| error.to_string()),
         Err(String::from(ERROR_DURATION_INVALID)),
         "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
@@ -1275,8 +1290,10 @@ fn check_unit_selection(harness: &Harness) {
     duration_field.setStringValue(&NSString::from_str("3"));
     unit_popup.selectItemAtIndex(UNIT_HOURS_INDEX);
     assert_eq!(
-        delegate.handle_start_stop(Interaction::Interactive),
-        Ok(true),
+        delegate
+            .handle_start_stop(Interaction::Interactive)
+            .map_err(|error| error.to_string()),
+        Ok(SessionChange::Started),
         "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
@@ -1297,8 +1314,10 @@ fn check_unit_selection(harness: &Harness) {
     duration_field.setStringValue(&NSString::from_str("2"));
     unit_popup.selectItemAtIndex(UNIT_DAYS_INDEX);
     assert_eq!(
-        delegate.handle_start_stop(Interaction::Interactive),
-        Ok(true),
+        delegate
+            .handle_start_stop(Interaction::Interactive)
+            .map_err(|error| error.to_string()),
+        Ok(SessionChange::Started),
         "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
     );
     assert_eq!(
@@ -1331,8 +1350,10 @@ fn check_popover_session(harness: &Harness) -> Option<()> {
         duration_field.setStringValue(&NSString::from_str("10"));
         unit_popup.selectItemAtIndex(UNIT_MINUTES_INDEX);
         assert_eq!(
-            delegate.handle_start_stop(Interaction::Interactive),
-            Ok(true),
+            delegate
+                .handle_start_stop(Interaction::Interactive)
+                .map_err(|error| error.to_string()),
+            Ok(SessionChange::Started),
             "Unexpected value for delegate.handle_start_stop(Interaction::Interactive)"
         );
         assert_eq!(
@@ -1447,7 +1468,7 @@ fn check_ipc_finite_start(harness: &Harness) {
     delegate.show_error("stale successful start error");
     let start_resp = delegate.execute_ipc_command(&IpcCommand::Start {
         duration: Some(Duration::from_mins(2)),
-        keep_display_awake: true,
+        kind: AssertionKind::PreventDisplaySleep,
     });
     assert!(
         matches!(start_resp, IpcResponse::Ok(_)),
@@ -1478,11 +1499,11 @@ fn check_ipc_finite_start(harness: &Harness) {
         matches!(
             status_resp2,
             IpcResponse::Status(Some(SessionStatus {
-                keep_display_awake: true,
+                kind: AssertionKind::PreventDisplaySleep,
                 remaining_compact: Some(_),
             }))
         ),
-        "Expected condition: matches!( status_resp2, IpcResponse::Status(Some(SessionStatus {{ keep_display_awake: true, remaining_compact: Some(_), }})) )"
+        "Expected condition: matches!( status_resp2, IpcResponse::Status(Some(SessionStatus {{ kind: AssertionKind::PreventDisplaySleep, remaining_compact: Some(_), }})) )"
     );
 }
 
@@ -1533,7 +1554,7 @@ fn check_ipc_indefinite_start(harness: &Harness) {
     // Start indefinite via IPC
     let start_indef_resp = delegate.execute_ipc_command(&IpcCommand::Start {
         duration: None,
-        keep_display_awake: false,
+        kind: AssertionKind::PreventSystemSleep,
     });
     assert!(
         matches!(start_indef_resp, IpcResponse::Ok(_)),
@@ -1542,7 +1563,7 @@ fn check_ipc_indefinite_start(harness: &Harness) {
     assert_eq!(
         delegate.execute_ipc_command(&IpcCommand::Status),
         IpcResponse::Status(Some(SessionStatus {
-            keep_display_awake: false,
+            kind: AssertionKind::PreventSystemSleep,
             remaining_compact: None,
         })),
         "Unexpected value for delegate.execute_ipc_command(&IpcCommand::Status)"
@@ -1566,7 +1587,7 @@ fn check_expiry(harness: &Harness) -> Option<()> {
     // Real timer expiry via NSRunLoop
     let start_finite = delegate.execute_ipc_command(&IpcCommand::Start {
         duration: Some(Duration::from_secs(1)),
-        keep_display_awake: false,
+        kind: AssertionKind::PreventSystemSleep,
     });
     assert!(
         matches!(start_finite, IpcResponse::Ok(_)),
@@ -1610,7 +1631,7 @@ fn check_tracking_expiry(harness: &Harness) -> Option<()> {
         matches!(
             delegate.execute_ipc_command(&IpcCommand::Start {
                 duration: Some(Duration::from_millis(100)),
-                keep_display_awake: false,
+                kind: AssertionKind::PreventSystemSleep,
             }),
             IpcResponse::Ok(_)
         ),
@@ -1648,7 +1669,7 @@ fn check_native_popover_close(harness: &Harness) -> Option<()> {
         matches!(
             delegate.execute_ipc_command(&IpcCommand::Start {
                 duration: Some(Duration::from_secs(60)),
-                keep_display_awake: false,
+                kind: AssertionKind::PreventSystemSleep,
             }),
             IpcResponse::Ok(_)
         ),
@@ -1719,7 +1740,7 @@ fn check_busy_state(harness: &Harness) -> Option<()> {
         IpcCommand::Quit,
         IpcCommand::Start {
             duration: None,
-            keep_display_awake: false,
+            kind: AssertionKind::PreventSystemSleep,
         },
     ] {
         let response = delegate.execute_ipc_command(&command);
@@ -1935,7 +1956,7 @@ fn render_if_requested(harness: &Harness) -> Option<()> {
         // Render active state with countdown visible (started via IPC Start with 2h)
         let render_start_response = delegate.execute_ipc_command(&IpcCommand::Start {
             duration: Some(Duration::from_hours(2)),
-            keep_display_awake: false,
+            kind: AssertionKind::PreventSystemSleep,
         });
         assert!(
             matches!(render_start_response, IpcResponse::Ok(_)),

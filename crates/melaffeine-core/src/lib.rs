@@ -11,5 +11,7 @@ pub mod power;
 /// Popover presentation state derived from the session model.
 pub mod presentation;
 
-pub use duration::{DurationUnit, format_compact_duration, parse_duration, parse_duration_spec};
+pub use duration::{
+    DurationError, DurationUnit, format_compact_duration, parse_duration, parse_duration_spec,
+};
 pub use ipc::{IpcCommand, IpcResponse, SessionStatus};

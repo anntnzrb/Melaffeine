@@ -10,36 +10,26 @@ use std::time::Duration;
 use melaffeine_core::ipc::{
     IpcCommand, IpcResponse, SessionStatus, SocketPathTooLong, socket_path_in,
 };
+use melaffeine_core::power::AssertionKind::{self, PreventDisplaySleep, PreventSystemSleep};
+
+const fn start(duration: Option<Duration>, kind: AssertionKind) -> IpcCommand {
+    IpcCommand::Start { duration, kind }
+}
 
 #[test]
 fn test_ipc_command_serialize_and_parse() {
     let round_trips = [
         (
-            IpcCommand::Start {
-                duration: Some(Duration::from_hours(1)),
-                keep_display_awake: false,
-            },
+            start(Some(Duration::from_hours(1)), PreventSystemSleep),
             "START 3600s\n",
         ),
         (
-            IpcCommand::Start {
-                duration: Some(Duration::from_hours(2)),
-                keep_display_awake: true,
-            },
+            start(Some(Duration::from_hours(2)), PreventDisplaySleep),
             "START 7200s display\n",
         ),
+        (start(None, PreventSystemSleep), "START indefinite\n"),
         (
-            IpcCommand::Start {
-                duration: None,
-                keep_display_awake: false,
-            },
-            "START indefinite\n",
-        ),
-        (
-            IpcCommand::Start {
-                duration: None,
-                keep_display_awake: true,
-            },
+            start(None, PreventDisplaySleep),
             "START indefinite display\n",
         ),
         (IpcCommand::Stop, "STOP\n"),
@@ -56,23 +46,11 @@ fn test_ipc_command_serialize_and_parse() {
     for (line, expected) in [
         ("stop\n", IpcCommand::Stop),
         ("status\n", IpcCommand::Status),
-        (
-            "START\n",
-            IpcCommand::Start {
-                duration: None,
-                keep_display_awake: false,
-            },
-        ),
-        (
-            "START display\n",
-            IpcCommand::Start {
-                duration: None,
-                keep_display_awake: true,
-            },
-        ),
+        ("START\n", start(None, PreventSystemSleep)),
+        ("START display\n", start(None, PreventDisplaySleep)),
     ] {
         assert_eq!(
-            IpcCommand::parse(line),
+            IpcCommand::parse(line).ok(),
             Some(expected),
             "shorthand or lowercase command {line:?} must parse"
         );
@@ -94,7 +72,11 @@ fn test_ipc_command_serialize_and_parse() {
         "START display indefinite\n",
         "START 1h display extra\n",
     ] {
-        assert_eq!(IpcCommand::parse(line), None, "expected {line:?} rejected");
+        assert_eq!(
+            IpcCommand::parse(line).ok(),
+            None,
+            "expected {line:?} rejected"
+        );
     }
 }
 
@@ -116,7 +98,7 @@ fn test_ipc_response_serialize_parse_display() {
         (IpcResponse::Err(String::new()), "ERR \n", "Error: "),
         (
             IpcResponse::Status(Some(SessionStatus {
-                keep_display_awake: true,
+                kind: PreventDisplaySleep,
                 remaining_compact: Some(String::from("1h 30m")),
             })),
             "STATUS active display 1h 30m\n",
@@ -124,7 +106,7 @@ fn test_ipc_response_serialize_parse_display() {
         ),
         (
             IpcResponse::Status(Some(SessionStatus {
-                keep_display_awake: false,
+                kind: PreventSystemSleep,
                 remaining_compact: Some(String::from("45m")),
             })),
             "STATUS active nodisplay 45m\n",
@@ -132,7 +114,7 @@ fn test_ipc_response_serialize_parse_display() {
         ),
         (
             IpcResponse::Status(Some(SessionStatus {
-                keep_display_awake: true,
+                kind: PreventDisplaySleep,
                 remaining_compact: None,
             })),
             "STATUS active display\n",
@@ -140,7 +122,7 @@ fn test_ipc_response_serialize_parse_display() {
         ),
         (
             IpcResponse::Status(Some(SessionStatus {
-                keep_display_awake: false,
+                kind: PreventSystemSleep,
                 remaining_compact: None,
             })),
             "STATUS active nodisplay\n",
@@ -191,7 +173,7 @@ fn test_ipc_response_serialize_parse_display() {
 fn check_command_round_trip(command: IpcCommand, wire: &str) {
     assert_eq!(command.serialize(), wire, "bad wire format for {command:?}");
     assert_eq!(
-        IpcCommand::parse(wire),
+        IpcCommand::parse(wire).ok(),
         Some(command),
         "wire line {wire:?} did not round-trip"
     );

@@ -1,6 +1,5 @@
 //! Power assertion ownership and finite-session timestamps.
 
-use std::error::Error;
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -14,31 +13,18 @@ pub enum AssertionKind {
 }
 
 /// Errors that can occur during power assertion management.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Display text is shown verbatim in the popover and IPC responses.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum PowerError {
     /// Failed to acquire the power assertion with the given return code.
+    #[error("Failed to acquire power assertion (code: {0})")]
     AcquisitionFailed(i32),
     /// The requested duration overflows the system clock.
+    #[error("Requested duration exceeds the representable system time")]
     DurationOverflow,
 }
-
-impl fmt::Display for PowerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::AcquisitionFailed(code) => {
-                write!(f, "Failed to acquire power assertion (code: {code})")
-            }
-            Self::DurationOverflow => {
-                write!(
-                    f,
-                    "Requested duration exceeds the representable system time"
-                )
-            }
-        }
-    }
-}
-
-impl Error for PowerError {}
 
 /// Abstract provider capable of acquiring power assertions.
 pub trait AssertionProvider {
@@ -97,6 +83,12 @@ impl<P: AssertionProvider> PowerController<P> {
         self.session
             .as_ref()
             .is_some_and(|session| session.kind == AssertionKind::PreventDisplaySleep)
+    }
+
+    /// Returns the assertion kind held by the active session.
+    #[must_use]
+    pub fn kind(&self) -> Option<AssertionKind> {
+        self.session.as_ref().map(|session| session.kind)
     }
 
     /// Returns the timestamp when the current session will end, if finite and active.

@@ -6,7 +6,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use melaffeine_core::duration::parse_duration_spec;
+use melaffeine_core::duration::{DurationError, parse_duration_spec};
+use melaffeine_core::power::AssertionKind;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
@@ -64,7 +65,7 @@ pub fn run() -> ExitCode {
 }
 
 fn write_output(
-    result: &Result<String, String>,
+    result: &Result<String, CliError>,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> ExitCode {
@@ -80,7 +81,38 @@ fn write_output(
     exit_code
 }
 
-fn run_cli(cli: Cli) -> Result<String, String> {
+/// Failure to deliver a command or a command rejected by the running application.
+///
+/// Display text is printed verbatim after `Error: ` on standard error.
+#[derive(Debug, thiserror::Error)]
+enum CliError {
+    /// The duration argument is not a valid finite session length.
+    #[error("Invalid duration specification '{spec}'. Use format like 2h, 45m, 1d.")]
+    InvalidDuration {
+        /// Rejected argument.
+        spec: String,
+        /// Why the argument was rejected.
+        #[source]
+        source: DurationError,
+    },
+    /// The IPC socket path could not be determined.
+    #[error("Could not locate Melaffeine IPC socket: {0}")]
+    SocketPath(#[from] SocketPathError),
+    /// The command could not be exchanged with the application.
+    #[error("{}", format_ipc_error(.path, .source))]
+    Ipc {
+        /// Socket the client tried.
+        path: PathBuf,
+        /// Connection, timeout, or framing failure.
+        #[source]
+        source: io::Error,
+    },
+    /// The application rejected the command with this message.
+    #[error("{0}")]
+    App(String),
+}
+
+fn run_cli(cli: Cli) -> Result<String, CliError> {
     let command = match cli.command {
         Commands::Start {
             duration,
@@ -90,16 +122,19 @@ fn run_cli(cli: Cli) -> Result<String, String> {
             let parsed_duration = duration
                 .as_deref()
                 .map(|spec| {
-                    parse_duration_spec(spec).ok_or_else(|| {
-                        format!(
-                            "Invalid duration specification '{spec}'. Use format like 2h, 45m, 1d."
-                        )
+                    parse_duration_spec(spec).map_err(|source| CliError::InvalidDuration {
+                        spec: spec.to_owned(),
+                        source,
                     })
                 })
                 .transpose()?;
             IpcCommand::Start {
                 duration: parsed_duration,
-                keep_display_awake: display,
+                kind: if display {
+                    AssertionKind::PreventDisplaySleep
+                } else {
+                    AssertionKind::PreventSystemSleep
+                },
             }
         }
         Commands::Stop => IpcCommand::Stop,
@@ -108,13 +143,12 @@ fn run_cli(cli: Cli) -> Result<String, String> {
         Commands::Quit => IpcCommand::Quit,
     };
 
-    let path = socket_path()
-        .map_err(|error| format!("Could not locate Melaffeine IPC socket: {error}"))?;
+    let path = socket_path()?;
     let response = send_command(&path, &command, Duration::from_secs(5))
-        .map_err(|error| format_ipc_error(&path, &error))?;
+        .map_err(|source| CliError::Ipc { path, source })?;
 
     match response {
-        IpcResponse::Err(error) => Err(error),
+        IpcResponse::Err(error) => Err(CliError::App(error)),
         other @ (IpcResponse::Ok(_) | IpcResponse::Status(_)) => Ok(other.to_string()),
     }
 }
@@ -254,7 +288,7 @@ mod tests {
     fn test_run_cli_invalid_duration() {
         let cli = Cli::try_parse_from(["melaffeine", "start", "invalid_duration"]).unwrap();
         assert_eq!(
-            run_cli(cli),
+            run_cli(cli).map_err(|error| error.to_string()),
             Err(String::from(
                 "Invalid duration specification 'invalid_duration'. Use format like 2h, 45m, 1d."
             )),
@@ -323,7 +357,7 @@ mod tests {
         let mut stderr = Vec::new();
         assert_eq!(
             write_output(
-                &Err(String::from("Something broke")),
+                &Err(CliError::App(String::from("Something broke"))),
                 &mut stdout,
                 &mut stderr
             ),
@@ -379,7 +413,7 @@ mod tests {
             let mut stdout = Vec::new();
             assert_eq!(
                 write_output(
-                    &Err(String::from("Something broke")),
+                    &Err(CliError::App(String::from("Something broke"))),
                     &mut stdout,
                     &mut FailingWriter(kind)
                 ),

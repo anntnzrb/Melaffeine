@@ -3,7 +3,9 @@
 #![cfg(test)]
 use std::time::Duration;
 
-use melaffeine_core::{DurationUnit, format_compact_duration, parse_duration, parse_duration_spec};
+use melaffeine_core::{
+    DurationError, DurationUnit, format_compact_duration, parse_duration, parse_duration_spec,
+};
 
 const ALL_UNITS: [DurationUnit; 4] = [
     DurationUnit::Seconds,
@@ -68,7 +70,7 @@ fn parse_duration_rejects_invalid_inputs() {
     for input in invalid_inputs {
         for unit in ALL_UNITS {
             assert_eq!(
-                parse_duration(input, unit),
+                parse_duration(input, unit).ok(),
                 None,
                 "expected input {input:?} to be rejected for {unit:?}"
             );
@@ -85,8 +87,8 @@ fn parse_duration_rejects_invalid_inputs() {
     ] {
         assert_eq!(
             parse_duration(input, unit),
-            None,
-            "expected {input:?} to be rejected for {unit:?}"
+            Err(DurationError::TooLong),
+            "expected {input:?} to be rejected as too long for {unit:?}"
         );
     }
 }
@@ -124,7 +126,7 @@ fn parse_duration_accepts_valid_inputs() {
     for (input, unit, secs) in cases {
         assert_eq!(
             parse_duration(input, unit),
-            Some(Duration::from_secs(secs)),
+            Ok(Duration::from_secs(secs)),
             "expected {input:?} to parse as {secs}s for {unit:?}"
         );
     }
@@ -220,7 +222,7 @@ fn test_parse_duration_spec() {
 
     for (spec, expected_secs) in cases {
         assert_eq!(
-            parse_duration_spec(spec),
+            parse_duration_spec(spec).ok(),
             expected_secs.map(Duration::from_secs),
             "unexpected result for spec {spec:?}"
         );

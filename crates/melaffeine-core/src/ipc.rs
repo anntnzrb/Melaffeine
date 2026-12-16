@@ -5,7 +5,8 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::duration::{MAX_FINITE_DURATION_SECONDS, parse_duration_spec};
+use crate::duration::{DurationError, MAX_FINITE_DURATION_SECONDS, parse_duration_spec};
+use crate::power::AssertionKind;
 
 /// Default socket filename prefix.
 pub const SOCKET_NAME_PREFIX: &str = "melaffeine";
@@ -82,8 +83,8 @@ pub enum IpcCommand {
     Start {
         /// Optional finite duration. If None, runs indefinitely.
         duration: Option<Duration>,
-        /// Whether to keep display awake as well.
-        keep_display_awake: bool,
+        /// Assertion to hold: system-only, or display as well.
+        kind: AssertionKind,
     },
     /// Stop the active sleep prevention session.
     Stop,
@@ -100,10 +101,7 @@ impl IpcCommand {
     #[must_use]
     pub fn serialize(&self) -> String {
         match self {
-            Self::Start {
-                duration,
-                keep_display_awake,
-            } => {
+            Self::Start { duration, kind } => {
                 let mut s = String::from("START");
                 if let Some(dur) = duration {
                     let secs = dur.as_secs();
@@ -117,8 +115,9 @@ impl IpcCommand {
                 } else {
                     s.push_str(" indefinite");
                 }
-                if *keep_display_awake {
-                    s.push_str(" display");
+                match kind {
+                    AssertionKind::PreventDisplaySleep => s.push_str(" display"),
+                    AssertionKind::PreventSystemSleep => {}
                 }
                 s.push('\n');
                 s
@@ -131,55 +130,71 @@ impl IpcCommand {
     }
 
     /// Parses an incoming protocol line into an `IpcCommand`.
-    #[must_use]
-    pub fn parse(line: &str) -> Option<Self> {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-
-        let mut parts = trimmed.split_whitespace();
-        let action = parts.next()?;
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandParseError::Empty`] for a blank line,
+    /// [`CommandParseError::Duration`] for an invalid `START` duration, and
+    /// [`CommandParseError::Unrecognized`] for unknown actions or unexpected tokens.
+    pub fn parse(line: &str) -> Result<Self, CommandParseError> {
+        let mut parts = line.split_whitespace();
+        let action = parts.next().ok_or(CommandParseError::Empty)?;
 
         match action.to_ascii_uppercase().as_str() {
-            "STOP" if parts.next().is_none() => Some(Self::Stop),
-            "TOGGLE" if parts.next().is_none() => Some(Self::Toggle),
-            "STATUS" if parts.next().is_none() => Some(Self::Status),
-            "QUIT" if parts.next().is_none() => Some(Self::Quit),
+            "STOP" if parts.next().is_none() => Ok(Self::Stop),
+            "TOGGLE" if parts.next().is_none() => Ok(Self::Toggle),
+            "STATUS" if parts.next().is_none() => Ok(Self::Status),
+            "QUIT" if parts.next().is_none() => Ok(Self::Quit),
             "START" => {
                 let (duration, next) = match parts.next() {
                     None => (None, None),
                     Some(tok) if tok.eq_ignore_ascii_case("display") => {
-                        return parts.next().is_none().then_some(Self::Start {
-                            duration: None,
-                            keep_display_awake: true,
-                        });
+                        return parts
+                            .next()
+                            .is_none()
+                            .then_some(Self::Start {
+                                duration: None,
+                                kind: AssertionKind::PreventDisplaySleep,
+                            })
+                            .ok_or(CommandParseError::Unrecognized);
                     }
                     Some(tok) if tok.eq_ignore_ascii_case("indefinite") => (None, parts.next()),
                     Some(tok) => (Some(parse_duration_spec(tok)?), parts.next()),
                 };
-                let keep_display_awake = match next {
-                    None => false,
+                let kind = match next {
+                    None => AssertionKind::PreventSystemSleep,
                     Some(tok) if tok.eq_ignore_ascii_case("display") && parts.next().is_none() => {
-                        true
+                        AssertionKind::PreventDisplaySleep
                     }
-                    Some(_) => return None,
+                    Some(_) => return Err(CommandParseError::Unrecognized),
                 };
-                Some(Self::Start {
-                    duration,
-                    keep_display_awake,
-                })
+                Ok(Self::Start { duration, kind })
             }
-            _ => None,
+            _ => Err(CommandParseError::Unrecognized),
         }
     }
+}
+
+/// Reason a protocol line is not a valid [`IpcCommand`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum CommandParseError {
+    /// The line holds no tokens.
+    #[error("empty command")]
+    Empty,
+    /// The `START` duration is invalid.
+    #[error("invalid start duration")]
+    Duration(#[from] DurationError),
+    /// The action is unknown or followed by unexpected tokens.
+    #[error("unrecognized command")]
+    Unrecognized,
 }
 
 /// Active session status details returned by `STATUS`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStatus {
-    /// Whether display sleep is also being prevented.
-    pub keep_display_awake: bool,
+    /// Assertion the active session holds.
+    pub kind: AssertionKind,
     /// Compact remaining duration text for finite sessions, or `None` for indefinite sessions.
     pub remaining_compact: Option<String>,
 }
@@ -204,13 +219,12 @@ impl IpcResponse {
             Self::Err(msg) => format!("ERR {msg}\n"),
             Self::Status(None) => String::from("STATUS inactive\n"),
             Self::Status(Some(SessionStatus {
-                keep_display_awake,
+                kind,
                 remaining_compact,
             })) => {
-                let display = if *keep_display_awake {
-                    "display"
-                } else {
-                    "nodisplay"
+                let display = match kind {
+                    AssertionKind::PreventDisplaySleep => "display",
+                    AssertionKind::PreventSystemSleep => "nodisplay",
                 };
                 remaining_compact.as_deref().map_or_else(
                     || format!("STATUS active {display}\n"),
@@ -248,13 +262,13 @@ impl IpcResponse {
             }
             None => (active_rest, None),
         };
-        let keep_display_awake = match display_tok {
-            "display" => true,
-            "nodisplay" => false,
+        let kind = match display_tok {
+            "display" => AssertionKind::PreventDisplaySleep,
+            "nodisplay" => AssertionKind::PreventSystemSleep,
             _ => return None,
         };
         Some(Self::Status(Some(SessionStatus {
-            keep_display_awake,
+            kind,
             remaining_compact,
         })))
     }
@@ -266,14 +280,13 @@ impl fmt::Display for IpcResponse {
             Self::Ok(msg) => write!(f, "{msg}"),
             Self::Err(msg) => write!(f, "Error: {msg}"),
             Self::Status(Some(SessionStatus {
-                keep_display_awake,
+                kind,
                 remaining_compact,
             })) => {
                 let rem = remaining_compact.as_deref().unwrap_or("active");
-                let disp = if *keep_display_awake {
-                    " (display awake)"
-                } else {
-                    ""
+                let disp = match kind {
+                    AssertionKind::PreventDisplaySleep => " (display awake)",
+                    AssertionKind::PreventSystemSleep => "",
                 };
                 write!(f, "Melaffeine: ACTIVE [{rem}]{disp}")
             }
