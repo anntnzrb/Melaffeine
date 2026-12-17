@@ -13,6 +13,9 @@ exclude_re = [
   # Equivalent: the reply is read through `take(MAX_FRAME_BYTES + 1)`, so a line is never
   # longer than MAX_FRAME_BYTES + 1 and `len > MAX_FRAME_BYTES` equals `len == MAX_FRAME_BYTES + 1`.
   '^crates/melaffeine-core/src/ipc\.rs:\d+:\d+: replace > with == in exchange$',
+  # Kani proof harnesses compile only under cfg(kani), so ordinary test builds never see a
+  # mutation. The CI kani job checks them, and each was observed to fail on a seeded defect.
+  '^crates/melaffeine-core/src/duration\.rs:\d+:\d+: .*\bverification::[a-z_]+\b',
   # Terminates the process / runs a blocking NSMenu tracking loop.
   '^crates/(?:app|melaffeine-ffi)/src/app_delegate\.rs:\d+:\d+: replace AppDelegate::terminate_app with \(\)$',
   '^crates/(?:app|melaffeine-ffi)/src/app_delegate\.rs:\d+:\d+: replace AppDelegate::show_context_menu with \(\)$',
