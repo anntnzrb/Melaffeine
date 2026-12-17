@@ -84,6 +84,7 @@ just clean                   # remove target, result, and generated bundle artif
   - Finite countdown text is derived from `PowerController.ends_at()` and Foundation localized time; UI timer only runs while popover is open for an active finite session.
   - Duration input must parse strictly through `app_core::parse_duration` (checked positive integer, max 365 days / 525,600 minutes).
 - Error handling:
+  - Error `Display` text is user-facing copy (popover label, IPC replies, CLI stderr) and stays sentence-cased with punctuation; this deliberately overrides the Rust skill's lowercase-`Display` rule. Characterization tests pin the exact wording.
   - `PowerController` returns `Result<(), PowerError>`.
   - UI displays errors inline through the red error label.
 - Resource cleanup:
