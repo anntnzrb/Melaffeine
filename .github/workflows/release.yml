@@ -24,23 +24,29 @@ jobs:
     if: "!contains(github.event.head_commit.message, '[skip release]')"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Determine Monotonic Version
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          VERSION="0.1.${{ github.run_number }}"
+          VERSION="0.1.${RUN_NUMBER}"
           TAG_NAME="v${VERSION}"
-          echo "VERSION=${VERSION}" >> $GITHUB_ENV
-          echo "TAG_NAME=${TAG_NAME}" >> $GITHUB_ENV
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
           echo "Release version: ${TAG_NAME} (${VERSION})"
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@main
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       - name: Stamp Release Version in Metadata
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" Resources/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Resources/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${RUN_NUMBER}" Resources/Info.plist
           sed -i '' -E '/^\[workspace.package\]$/,/^\[/ s/^version = ".*"$/version = "'"${VERSION}"'"/' Cargo.toml
           nix develop -c cargo metadata --format-version 1 >/dev/null
 
@@ -67,11 +73,11 @@ jobs:
           shasum -a 256 Melaffeine-aarch64-apple-darwin.zip > checksums.txt
           shasum -a 256 melaffeine-cli-aarch64-apple-darwin >> checksums.txt
           APP_SHA=$(shasum -a 256 Melaffeine-aarch64-apple-darwin.zip | awk '{print $1}')
-          echo "APP_SHA=${APP_SHA}" >> $GITHUB_ENV
+          echo "APP_SHA=${APP_SHA}" >> "$GITHUB_ENV"
           cd ..
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           tag_name: ${{ env.TAG_NAME }}
           target_commitish: ${{ github.sha }}
@@ -84,21 +90,24 @@ jobs:
           make_latest: true
 
       - name: Update Homebrew Tap
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: 'anntnzrb/homebrew-tap'
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: 'homebrew-tap'
+          persist-credentials: false
 
       - name: Commit & Push Updated Cask to Tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           cd homebrew-tap
           mkdir -p Casks
 
-          cat << 'EOF' > Casks/melaffeine.rb
+          cat << EOF > Casks/melaffeine.rb
           cask "melaffeine" do
-            version "${{ env.VERSION }}"
-            sha256 "${{ env.APP_SHA }}"
+            version "$VERSION"
+            sha256 "$APP_SHA"
 
             url "https://github.com/anntnzrb/Melaffeine/releases/download/v#{version}/Melaffeine-aarch64-apple-darwin.zip"
             name "Melaffeine"
@@ -129,9 +138,15 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Casks/melaffeine.rb
+          helper="$RUNNER_TEMP/homebrew-tap-credential-helper"
+          cat > "$helper" <<'CREDENTIAL_HELPER'
+          #!/bin/sh
+          printf '%s\n' "username=x-access-token" "password=$HOMEBREW_TAP_TOKEN"
+          CREDENTIAL_HELPER
+          chmod 700 "$helper"
           if git diff --staged --quiet; then
             echo "No changes in Cask formula."
           else
-            git commit -m "melaffeine: bump to ${{ env.TAG_NAME }}"
-            git push origin main
+            git commit -m "melaffeine: bump to $TAG_NAME"
+            git -c credential.helper= -c credential.helper="$helper" push origin main
           fi
