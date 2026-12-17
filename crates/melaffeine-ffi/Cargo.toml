@@ -1,6 +1,6 @@
 [package]
 name = "melaffeine-ffi"
-version.workspace = true
+version = "0.0.0" # internal library; releases stamp only the binaries
 edition.workspace = true
 publish.workspace = true
 rust-version.workspace = true

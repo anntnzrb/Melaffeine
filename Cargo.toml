@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100" # Kani 0.68 compiles with 1.100.0-nightly, which rejects a 1.100.1 floor
 publish = false
