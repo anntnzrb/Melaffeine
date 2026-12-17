@@ -134,6 +134,8 @@ just check
 just test
 ```
 
+Fuzzing covers the untrusted-input parsers through the standalone cargo-fuzz crate in `fuzz/`; it is intentionally not a workspace member. Install rustup nightly and cargo-fuzz outside the Nix shell, then run `just fuzz ipc_command 300`, `just fuzz ipc_response 300`, or `just fuzz duration_spec 300`. Corpora, artifacts, coverage, and fuzz build output stay ignored under `fuzz/`; minimize any crash and add a deterministic regression test before fixing the parser.
+
 Formal verification (both also run in CI):
 
 ```sh
