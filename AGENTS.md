@@ -143,6 +143,10 @@ just verus   # unbounded proofs: Verus release 0.2026.12.13.c2ee748, `vstd` pinn
 - Kani harnesses live in `#[cfg(kani)] mod verification` beside the code; Verus specs use `#[verus_spec]` on small pure helpers in `melaffeine-core` (`ceil_minutes`, `split_minutes`, `bounded_total_seconds`).
 - Bump the Verus release and the `vstd` pin together. Kani's pinned nightly is why `rust-version` is `1.100`, not `1.100.1`.
 
+Miri does not apply: every `unsafe` block calls AppKit or IOKit, which Miri cannot execute, and there is no pure-Rust unsafe code. Keep it that way; add a Miri job if pure-Rust unsafe ever appears.
+
+Merging: a ruleset on `main` requires a pull request and the `gates`, `governance`, `mutants`, `kani`, `verus`, and Nix checks. Changes to the CODEOWNERS-listed gate files always fail `governance`; only the repository admin may merge those, through the ruleset bypass.
+
 Manual smoke checks after changes:
 
 ```sh

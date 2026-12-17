@@ -1,0 +1,11 @@
+# Quality-gate configuration. Agents change these files only on the owner's request;
+# a ruleset on main requires the governance check, which flags every change here.
+/.github/ @anntnzrb
+/.gate/ @anntnzrb
+/.cargo/ @anntnzrb
+/.config/ @anntnzrb
+/clippy.toml @anntnzrb
+/deny.toml @anntnzrb
+/rustfmt.toml @anntnzrb
+/rust-toolchain.toml @anntnzrb
+/Cargo.toml @anntnzrb
