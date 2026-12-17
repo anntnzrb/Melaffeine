@@ -46,6 +46,10 @@ test *args:
 coverage *args:
     cargo llvm-cov --workspace {{ args }}
 
+# fuzz an untrusted-input parser; needs rustup nightly and cargo-fuzz outside the Nix shell
+fuzz target="ipc_command" seconds="300":
+    PATH="$HOME/.cargo/bin:$HOME/.nix-profile/bin:$PATH" cargo +nightly fuzz run {{ target }} -- -max_total_time={{ seconds }}
+
 # build debug app bundle and launch Melaffeine in the foreground
 run:
     cargo build --package melaffeine --bin {{ app_name }}
