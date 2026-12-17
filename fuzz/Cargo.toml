@@ -24,3 +24,9 @@ name = "ipc_response"
 path = "fuzz_targets/ipc_response.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "duration_spec"
+path = "fuzz_targets/duration_spec.rs"
+test = false
+doc = false
