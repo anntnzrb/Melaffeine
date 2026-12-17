@@ -69,14 +69,14 @@ proptest! {
                 .map(|seconds| format_compact_duration(Duration::new(seconds, nanos))),
         }));
         let wire = response.serialize();
-        prop_assert_eq!(IpcResponse::parse(&wire), Some(response), "wire {:?} must parse back", wire);
+        prop_assert_eq!(IpcResponse::parse(&wire), Ok(response), "wire {:?} must parse back", wire);
     }
 
     #[test]
     fn message_responses_round_trip(message in "[A-Za-z0-9]([A-Za-z0-9 ]{0,40}[A-Za-z0-9])?") {
         for response in [IpcResponse::Ok(message.clone()), IpcResponse::Err(message)] {
             let wire = response.serialize();
-            prop_assert_eq!(IpcResponse::parse(&wire), Some(response), "wire {:?} must parse back", wire);
+            prop_assert_eq!(IpcResponse::parse(&wire), Ok(response), "wire {:?} must parse back", wire);
         }
     }
 

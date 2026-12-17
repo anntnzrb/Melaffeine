@@ -72,8 +72,7 @@ pub fn exchange<S: Read + Write>(stream: &mut S, command: &IpcCommand) -> io::Re
         ));
     }
 
-    IpcResponse::parse(&line)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid IPC response"))
+    IpcResponse::parse(&line).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 /// Commands sent from the CLI client to the running application.
@@ -190,6 +189,21 @@ pub enum CommandParseError {
     Unrecognized,
 }
 
+/// Reason a protocol line is not a valid [`IpcResponse`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ResponseParseError {
+    /// The line holds no tokens.
+    #[error("empty response")]
+    Empty,
+    /// The `STATUS` payload is malformed.
+    #[error("invalid status response")]
+    InvalidStatus,
+    /// The response type is unknown.
+    #[error("unrecognized response")]
+    Unrecognized,
+}
+
 /// Active session status details returned by `STATUS`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStatus {
@@ -235,28 +249,41 @@ impl IpcResponse {
     }
 
     /// Parses an incoming protocol line into an `IpcResponse`.
-    #[must_use]
-    pub fn parse(line: &str) -> Option<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ResponseParseError::Empty`] for a blank line,
+    /// [`ResponseParseError::InvalidStatus`] for a malformed `STATUS` response, and
+    /// [`ResponseParseError::Unrecognized`] for an unknown response type.
+    pub fn parse(line: &str) -> Result<Self, ResponseParseError> {
         let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return Err(ResponseParseError::Empty);
+        }
         if let Some(rest) = trimmed.strip_prefix("OK ") {
-            return Some(Self::Ok(rest.to_string()));
+            return Ok(Self::Ok(rest.to_string()));
         }
         if let Some(rest) = trimmed.strip_prefix("ERR ") {
-            return Some(Self::Err(rest.to_string()));
+            return Ok(Self::Err(rest.to_string()));
         }
         match trimmed {
-            "OK" => return Some(Self::Ok(String::new())),
-            "ERR" => return Some(Self::Err(String::new())),
-            "STATUS inactive" => return Some(Self::Status(None)),
+            "OK" => return Ok(Self::Ok(String::new())),
+            "ERR" => return Ok(Self::Err(String::new())),
+            "STATUS inactive" => return Ok(Self::Status(None)),
             _ => {}
         }
 
-        let active_rest = trimmed.strip_prefix("STATUS active ")?;
+        if trimmed.split_whitespace().next() != Some("STATUS") {
+            return Err(ResponseParseError::Unrecognized);
+        }
+        let active_rest = trimmed
+            .strip_prefix("STATUS active ")
+            .ok_or(ResponseParseError::InvalidStatus)?;
         let (display_tok, remaining_compact) = match active_rest.split_once(' ') {
             Some((display_tok, rem)) => {
                 let rem = rem.trim();
                 if rem.is_empty() {
-                    return None;
+                    return Err(ResponseParseError::InvalidStatus);
                 }
                 (display_tok, Some(rem.to_string()))
             }
@@ -265,9 +292,9 @@ impl IpcResponse {
         let kind = match display_tok {
             "display" => AssertionKind::PreventDisplaySleep,
             "nodisplay" => AssertionKind::PreventSystemSleep,
-            _ => return None,
+            _ => return Err(ResponseParseError::InvalidStatus),
         };
-        Some(Self::Status(Some(SessionStatus {
+        Ok(Self::Status(Some(SessionStatus {
             kind,
             remaining_compact,
         })))
@@ -381,6 +408,25 @@ mod tests {
             exchange(&mut FakeStream::new(reply), &IpcCommand::Status).expect("limit-sized reply"),
             IpcResponse::Ok(body),
             "a reply of exactly MAX_FRAME_BYTES is accepted"
+        );
+    }
+
+    #[test]
+    fn exchange_keeps_the_response_parse_error_as_the_invalid_data_cause() {
+        let error = exchange(&mut FakeStream::new("garbage\n"), &IpcCommand::Status)
+            .expect_err("unrecognized reply must be rejected");
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::InvalidData,
+            "an unparseable reply remains invalid data"
+        );
+        let cause = error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<ResponseParseError>());
+        assert_eq!(
+            cause,
+            Some(&ResponseParseError::Unrecognized),
+            "invalid data must retain the typed response parse error as its cause"
         );
     }
 

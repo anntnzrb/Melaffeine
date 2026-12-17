@@ -1132,8 +1132,9 @@ fn check_finite_session_internals(harness: &Harness) -> Option<()> {
         state.lid.is_none(),
         "a finite system-only session must not start lid-closed mode"
     );
-    assert!(
-        state.power.is_active() && !state.power.keep_display_awake(),
+    assert_eq!(
+        state.power.kind(),
+        Some(AssertionKind::PreventSystemSleep),
         "a system-only session must hold only the system assertion"
     );
     // NSTimer reports a zero interval for timers that fire once.

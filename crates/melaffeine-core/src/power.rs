@@ -55,7 +55,7 @@ impl<P: AssertionProvider> fmt::Debug for PowerController<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PowerController")
             .field("is_active", &self.is_active())
-            .field("keep_display_awake", &self.keep_display_awake())
+            .field("kind", &self.kind())
             .field("ends_at", &self.ends_at())
             .finish()
     }
@@ -75,14 +75,6 @@ impl<P: AssertionProvider> PowerController<P> {
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.session.is_some()
-    }
-
-    /// Returns whether the active session prevents display sleep.
-    #[must_use]
-    pub fn keep_display_awake(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| session.kind == AssertionKind::PreventDisplaySleep)
     }
 
     /// Returns the assertion kind held by the active session.

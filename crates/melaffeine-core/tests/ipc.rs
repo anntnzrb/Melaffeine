@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use melaffeine_core::ipc::{
-    IpcCommand, IpcResponse, SessionStatus, SocketPathTooLong, socket_path_in,
+    IpcCommand, IpcResponse, ResponseParseError, SessionStatus, SocketPathTooLong, socket_path_in,
 };
 use melaffeine_core::power::AssertionKind::{self, PreventDisplaySleep, PreventSystemSleep};
 
@@ -144,28 +144,56 @@ fn test_ipc_response_serialize_parse_display() {
         assert_eq!(format!("{response}"), display, "bad display for {wire:?}");
         assert_eq!(
             IpcResponse::parse(wire),
-            Some(response),
+            Ok(response),
             "wire line {wire:?} did not round-trip"
         );
     }
+}
 
-    for line in [
-        "",
-        "UNKNOWN response",
+#[test]
+fn test_ipc_response_rejects_invalid_lines_with_typed_errors() {
+    for (line, expected_error) in [
+        ("", ResponseParseError::Empty),
+        ("UNKNOWN response", ResponseParseError::Unrecognized),
         // Token boundaries: bare prefixes without separator are rejected
-        "OKAY",
-        "ERROR",
+        ("OKAY", ResponseParseError::Unrecognized),
+        ("ERROR", ResponseParseError::Unrecognized),
         // Malformed status lines
-        "STATUS",
-        "STATUS active",
-        "STATUS active maybe",
-        "STATUS active maybe 1h 30m",
-        "STATUS inactive display",
-        "STATUS inactive nodisplay",
-        "STATUS inactive 1h 30m",
-        "STATUS unknown",
+        ("STATUS", ResponseParseError::InvalidStatus),
+        ("STATUS active", ResponseParseError::InvalidStatus),
+        ("STATUS active maybe", ResponseParseError::InvalidStatus),
+        (
+            "STATUS active maybe 1h 30m",
+            ResponseParseError::InvalidStatus,
+        ),
+        ("STATUS inactive display", ResponseParseError::InvalidStatus),
+        (
+            "STATUS inactive nodisplay",
+            ResponseParseError::InvalidStatus,
+        ),
+        ("STATUS inactive 1h 30m", ResponseParseError::InvalidStatus),
+        ("STATUS unknown", ResponseParseError::InvalidStatus),
     ] {
-        assert_eq!(IpcResponse::parse(line), None, "expected {line:?} rejected");
+        assert_eq!(
+            IpcResponse::parse(line),
+            Err(expected_error),
+            "expected {line:?} rejected as {expected_error:?}"
+        );
+    }
+}
+
+#[test]
+fn response_parse_error_display_is_lowercase_without_trailing_punctuation() {
+    for (error, expected) in [
+        (ResponseParseError::Empty, "empty response"),
+        (ResponseParseError::InvalidStatus, "invalid status response"),
+        (ResponseParseError::Unrecognized, "unrecognized response"),
+    ] {
+        assert_eq!(
+            error.to_string(),
+            expected,
+            "response parse error display must stay lowercase and unpunctuated"
+        );
     }
 }
 
