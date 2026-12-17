@@ -229,7 +229,7 @@ pub fn parse_duration_spec(spec: &str) -> Result<Duration, DurationError> {
 mod verification {
     use super::{
         DurationError, DurationUnit, MAX_FINITE_DURATION_SECONDS, bounded_total_seconds,
-        ceil_minutes, parse_duration, split_minutes,
+        ceil_minutes, parse_duration, parse_duration_spec, split_minutes,
     };
 
     const UNITS: [DurationUnit; 4] = [
@@ -338,5 +338,134 @@ mod verification {
             actual == Err(DurationError::NotDigits),
             "non-digits are reachable"
         );
+    }
+
+    const SPEC_INPUT_LEN: usize = 5;
+
+    /// ASCII bytes that `str::trim` removes. The vertical tab is not ASCII
+    /// whitespace according to `u8::is_ascii_whitespace`, but it is Unicode
+    /// whitespace and therefore is trimmed by `str::trim`.
+    fn is_trimmed_ascii_whitespace(byte: u8) -> bool {
+        matches!(byte, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
+    }
+
+    /// Independently parses an ASCII input as a duration specification.
+    ///
+    /// The returned Boolean records whether trimming left a unit suffix. A
+    /// suffix-only input has an empty numeric part, which `parse_duration`
+    /// rejects as `Empty` before its digit check.
+    fn reference_parse_duration_spec(input: &str) -> (Result<u128, DurationError>, bool) {
+        let len = input.len();
+        let mut start = 0_usize;
+        let mut end = len;
+        let mut trimming_start = true;
+        let mut trimming_end = true;
+
+        for (index, byte) in input.bytes().enumerate() {
+            if trimming_start {
+                if is_trimmed_ascii_whitespace(byte) {
+                    start = index + 1;
+                } else {
+                    trimming_start = false;
+                }
+            }
+        }
+        for (index, byte) in input.bytes().enumerate().rev() {
+            if trimming_end {
+                if is_trimmed_ascii_whitespace(byte) {
+                    end = index;
+                } else {
+                    trimming_end = false;
+                }
+            }
+        }
+
+        if start >= end {
+            return (Err(DurationError::Empty), false);
+        }
+
+        let mut last = 0_u8;
+        for (index, byte) in input.bytes().enumerate() {
+            if index >= start && index < end {
+                last = byte;
+            }
+        }
+
+        let (unit, suffixed) = match last {
+            b's' | b'S' => (DurationUnit::Seconds, true),
+            b'm' | b'M' => (DurationUnit::Minutes, true),
+            b'h' | b'H' => (DurationUnit::Hours, true),
+            b'd' | b'D' => (DurationUnit::Days, true),
+            _ => (DurationUnit::Minutes, false),
+        };
+        let numeric_end = if suffixed { end - 1 } else { end };
+        let numeric_len = numeric_end - start;
+        let mut all_digits = true;
+        let mut value = 0_u128;
+        for (index, byte) in input.bytes().enumerate() {
+            if index >= start && index < numeric_end {
+                if byte.is_ascii_digit() {
+                    value = value * 10 + u128::from(byte - b'0');
+                } else {
+                    all_digits = false;
+                }
+            }
+        }
+
+        if numeric_len == 0 {
+            return (Err(DurationError::Empty), suffixed);
+        }
+        if !all_digits {
+            return (Err(DurationError::NotDigits), suffixed);
+        }
+        if value == 0 {
+            return (Err(DurationError::Zero), suffixed);
+        }
+        let total = value * u128::from(unit.seconds());
+        if total > u128::from(MAX_FINITE_DURATION_SECONDS) {
+            (Err(DurationError::TooLong), suffixed)
+        } else {
+            (Ok(total), suffixed)
+        }
+    }
+
+    /// Every ASCII input of at most 5 bytes, checked against an independent
+    /// reference covering ASCII trimming, optional unit suffixes, digit
+    /// validation, and exact `u128` arithmetic. The longest loops scan the
+    /// 5 input bytes once, so `unwind(6)` is one past the 5-iteration maximum.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn parse_duration_spec_matches_reference() {
+        let bytes: [u8; SPEC_INPUT_LEN] = kani::any();
+        let len: usize = kani::any_where(|len| *len <= SPEC_INPUT_LEN);
+        kani::assume(bytes.iter().all(u8::is_ascii));
+        let Some(input) = bytes
+            .get(..len)
+            .and_then(|prefix| core::str::from_utf8(prefix).ok())
+        else {
+            return;
+        };
+
+        let actual = parse_duration_spec(input).map(|duration| u128::from(duration.as_secs()));
+        let (expected, suffixed) = reference_parse_duration_spec(input);
+        assert_eq!(
+            actual, expected,
+            "parse_duration_spec agrees with the reference"
+        );
+        kani::cover!(actual.is_ok(), "accepted inputs are reachable");
+        kani::cover!(
+            actual == Err(DurationError::Empty),
+            "empty inputs are reachable"
+        );
+        kani::cover!(
+            actual == Err(DurationError::NotDigits),
+            "non-digits are reachable"
+        );
+        kani::cover!(actual == Err(DurationError::Zero), "zero is reachable");
+        kani::cover!(
+            actual == Err(DurationError::TooLong),
+            "over-limit inputs are reachable"
+        );
+        kani::cover!(suffixed, "suffixed inputs are reachable");
     }
 }
