@@ -20,7 +20,7 @@ use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn,
-    NSEventMask, NSEventTrackingRunLoopMode,
+    NSEventMask, NSEventTrackingRunLoopMode, NSStatusBarButton, NSStatusItem, NSWindow,
 };
 use objc2_foundation::{NSDate, NSNotification, NSRunLoop, NSString};
 // The custom harness exit status is its single test result.
@@ -532,7 +532,7 @@ struct Harness {
     mode_lid_button: objc2::rc::Retained<objc2_app_kit::NSButton>,
     unit_popup: objc2::rc::Retained<objc2_app_kit::NSPopUpButton>,
     start_stop_button: objc2::rc::Retained<objc2_app_kit::NSButton>,
-    status_item: objc2::rc::Retained<objc2_app_kit::NSStatusItem>,
+    status_item: objc2::rc::Retained<NSStatusItem>,
     time_label: objc2::rc::Retained<objc2_app_kit::NSTextField>,
     error_label: objc2::rc::Retained<objc2_app_kit::NSTextField>,
 }
@@ -1329,6 +1329,34 @@ fn check_unit_selection(harness: &Harness) {
     );
 }
 
+fn status_item_button_is_visible(status_item: &NSStatusItem, button: &NSStatusBarButton) -> bool {
+    status_item.isVisible()
+        && !button.isHiddenOrHasHiddenAncestor()
+        && !button.visibleRect().is_empty()
+        && button
+            .window()
+            .is_some_and(|window| window.isVisible() && !window.frame().is_empty())
+}
+
+fn wait_for_status_item_button_visibility(status_item: &NSStatusItem, button: &NSStatusBarButton) {
+    let started = Instant::now();
+    while !status_item_button_is_visible(status_item, button)
+        && started.elapsed() < Duration::from_secs(3)
+    {
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05));
+    }
+    let window = button.window();
+    assert!(
+        status_item_button_is_visible(status_item, button),
+        "status item button must become visible in the menu bar before toggling the popover; visible_rect={:?} window_frame={:?} window_visible={} status_item_visible={} hidden_or_ancestor={} (the shared menu bar may be full when concurrent AppKit tests run)",
+        button.visibleRect(),
+        window.as_deref().map(NSWindow::frame),
+        window.as_deref().is_some_and(NSWindow::isVisible),
+        status_item.isVisible(),
+        button.isHiddenOrHasHiddenAncestor(),
+    );
+}
+
 fn check_popover_session(harness: &Harness) -> Option<()> {
     let delegate = &*harness.delegate;
     let duration_field = &*harness.duration_field;
@@ -1338,6 +1366,7 @@ fn check_popover_session(harness: &Harness) -> Option<()> {
     let mtm = MainThreadMarker::from(&*harness.delegate);
     // Popover toggle
     if let Some(button) = status_item.button(mtm) {
+        wait_for_status_item_button_visibility(status_item, &button);
         delegate.toggle_popover_relative_to(&button);
         let popover = harness_value(delegate.ivars().state.try_borrow())?
             .as_ref()?
@@ -1347,7 +1376,18 @@ fn check_popover_session(harness: &Harness) -> Option<()> {
         while !popover.isShown() && opening.elapsed() < Duration::from_secs(3) {
             NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05));
         }
-        assert!(popover.isShown(), "first toggle must show popover");
+        let button_window = button.window();
+        assert!(
+            popover.isShown(),
+            "first toggle must show popover after the status item became visible; visible_rect={:?} window_frame={:?} window_visible={} popover_window={}",
+            button.visibleRect(),
+            button_window.as_deref().map(NSWindow::frame),
+            button_window.as_deref().is_some_and(NSWindow::isVisible),
+            popover
+                .contentViewController()
+                .and_then(|vc| vc.view().window())
+                .is_some(),
+        );
 
         duration_field.setStringValue(&NSString::from_str("10"));
         unit_popup.selectItemAtIndex(UNIT_MINUTES_INDEX);
@@ -1408,6 +1448,7 @@ fn check_popover_focus_log(harness: &Harness, files: &IsolatedFiles) -> Option<(
     let button = harness
         .status_item
         .button(MainThreadMarker::from(delegate))?;
+    wait_for_status_item_button_visibility(&harness.status_item, &button);
     let ((), log) = capture_logs(&files.dir.join("focus.log"), || {
         delegate.toggle_popover_relative_to(&button);
     })?;
@@ -1680,6 +1721,7 @@ fn check_native_popover_close(harness: &Harness) -> Option<()> {
     let button = harness
         .status_item
         .button(MainThreadMarker::from(delegate))?;
+    wait_for_status_item_button_visibility(&harness.status_item, &button);
     delegate.toggle_popover_relative_to(&button);
     let popover = {
         let state = delegate.ivars().state.borrow();
@@ -1871,7 +1913,7 @@ fn check_quit(harness: &Harness) {
     );
 }
 
-fn render_view(harness: &Harness, window: &objc2_app_kit::NSWindow, path: &str) -> Option<()> {
+fn render_view(harness: &Harness, window: &NSWindow, path: &str) -> Option<()> {
     let delegate = &*harness.delegate;
     let render_state = delegate.ivars().state.borrow();
     let render_controls = &render_state.as_ref()?.controls;
