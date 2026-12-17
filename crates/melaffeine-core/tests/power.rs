@@ -109,6 +109,32 @@ fn kind_reports_the_active_assertion_only_while_running() {
 }
 
 #[test]
+fn debug_reports_assertion_kind() {
+    let mut controller = PowerController::new(MockAssertionProvider::default());
+    let inactive_debug = format!("{controller:?}");
+    assert!(
+        inactive_debug.contains("kind: None"),
+        "inactive debug output must report no assertion kind: {inactive_debug}"
+    );
+    assert!(
+        !inactive_debug.contains("keep_display_awake"),
+        "debug output must use the assertion kind field: {inactive_debug}"
+    );
+
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    assert_eq!(
+        controller.start(None, AssertionKind::PreventDisplaySleep, now),
+        Ok(()),
+        "start display assertion"
+    );
+    let active_debug = format!("{controller:?}");
+    assert!(
+        active_debug.contains("kind: Some(PreventDisplaySleep)"),
+        "active debug output must report the display assertion kind: {active_debug}"
+    );
+}
+
+#[test]
 fn power_error_display_contains_code() {
     let err_neg1 = PowerError::AcquisitionFailed(-1);
     assert!(
@@ -142,9 +168,10 @@ fn power_controller_new_initializes_inactive_controller() {
         !controller.is_active(),
         "Expected condition: !controller.is_active()"
     );
-    assert!(
-        !controller.keep_display_awake(),
-        "Expected condition: !controller.keep_display_awake()"
+    assert_eq!(
+        controller.kind(),
+        None,
+        "an inactive controller holds no assertion"
     );
     assert_eq!(
         controller.ends_at(),
@@ -167,20 +194,18 @@ fn start_configures_session_parameters() {
     let cases = [
         (
             Some(Duration::from_hours(1)),
-            false,
             Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_003_600)),
             AssertionKind::PreventSystemSleep,
         ),
         (
             Some(Duration::from_mins(30)),
-            true,
             Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_001_800)),
             AssertionKind::PreventDisplaySleep,
         ),
-        (None, false, None, AssertionKind::PreventSystemSleep),
+        (None, None, AssertionKind::PreventSystemSleep),
     ];
 
-    for (duration, keep_display, expected_ends_at, expected_kind) in cases {
+    for (duration, expected_ends_at, expected_kind) in cases {
         let mock = MockAssertionProvider::default();
         let mut controller = PowerController::new(mock.clone());
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
@@ -192,9 +217,9 @@ fn start_configures_session_parameters() {
             "Expected condition: controller.is_active()"
         );
         assert_eq!(
-            controller.keep_display_awake(),
-            keep_display,
-            "Unexpected value for controller.keep_display_awake()"
+            controller.kind(),
+            Some(expected_kind),
+            "controller must hold the requested assertion kind"
         );
         assert_eq!(
             controller.ends_at(),
@@ -276,9 +301,10 @@ fn start_replaces_existing_session_before_acquiring_new() {
         Some(now2 + Duration::from_hours(2)),
         "Unexpected value for controller.ends_at()"
     );
-    assert!(
-        controller.keep_display_awake(),
-        "Expected condition: controller.keep_display_awake()"
+    assert_eq!(
+        controller.kind(),
+        Some(AssertionKind::PreventDisplaySleep),
+        "the replacement session must hold the display assertion"
     );
 
     // Proves old handle (1) is released before new (2) is acquired
@@ -324,9 +350,10 @@ fn stop_releases_assertion_and_clears_timestamps() {
         !controller.is_active(),
         "Expected condition: !controller.is_active()"
     );
-    assert!(
-        !controller.keep_display_awake(),
-        "Expected condition: !controller.keep_display_awake()"
+    assert_eq!(
+        controller.kind(),
+        None,
+        "an inactive controller holds no assertion"
     );
     assert_eq!(
         controller.ends_at(),
@@ -463,9 +490,10 @@ fn failed_acquisition_leaves_controller_inactive_and_returns_error() {
         !controller.is_active(),
         "Expected condition: !controller.is_active()"
     );
-    assert!(
-        !controller.keep_display_awake(),
-        "Expected condition: !controller.keep_display_awake()"
+    assert_eq!(
+        controller.kind(),
+        None,
+        "an inactive controller holds no assertion"
     );
     assert_eq!(
         controller.ends_at(),
@@ -520,9 +548,10 @@ fn failed_acquisition_after_active_session_stops_previous_and_leaves_inactive() 
         !controller.is_active(),
         "Expected condition: !controller.is_active()"
     );
-    assert!(
-        !controller.keep_display_awake(),
-        "Expected condition: !controller.keep_display_awake()"
+    assert_eq!(
+        controller.kind(),
+        None,
+        "an inactive controller holds no assertion"
     );
     assert_eq!(
         controller.ends_at(),
