@@ -9,9 +9,10 @@ User-facing behavior:
 - left-click opens controls
 - right-click shows Quit with no shortcut hint
 - Start/Stop sleep prevention
-- finite duration in minutes/hours/days or "No time limit" mode
-- three mutually exclusive awake modes: "Let the screen turn off" (default), "Keep the screen on", or "Keep running with lid closed" (finite timers only)
-- popover height dynamically computed from content layout
+- duration presets (30m, 1h, 2h default, 4h, ∞ for no time limit, Custom minutes/hours/days)
+- three mutually exclusive awake modes as segments: "Screen off" (default), "Screen on", or "Lid closed" (finite timers only)
+- idle popover shows setup controls; active popover shows a status card (time left, end time, mode) and Stop
+- popover laid out with `NSStackView`/Auto Layout; height is the content stack's fitting height
 - no persisted active state after quit/reboot
 ## Architecture & Data Flow
 Melaffeine is structured as a four-crate Cargo workspace:
@@ -165,17 +166,19 @@ Functional QA checklist:
 - no Dock icon appears
 - outline cup (`cup.and.saucer`) when off, filled cup (`cup.and.saucer.fill`) when on
 - left-click opens the popover anchored under the icon
-- popover fits its content: no empty space below Start when idle; the countdown/messages grow it and wrap
+- popover fits its content: no empty space below Start/Stop in idle or active state; messages grow it and wrap
 - click away closes popover
 - right-click shows Quit with no shortcut hint
 - Start creates assertion and button becomes Stop
 - Stop releases assertion and button becomes Start
 - finite duration auto-stops and UI/icon sync back to off
-- finite active session shows countdown text ("Ends at <time> · <compact> left") in the popover
+- finite active session shows a status card ("<compact> left", "Ends at <time>", mode) instead of the setup controls
+- Return triggers Start (default button, accent tinted)
+- Custom preset reveals the duration field and unit popup; other presets hide it
 - finite duration accepts minutes/hours/days, rejects zero, negative, non-numeric, decimal, and excessive values (>365 days)
 - `pmset -g assertions` confirms `PreventUserIdleSystemSleep` / `PreventUserIdleDisplaySleep`
-- the three awake modes ("Let the screen turn off", "Keep the screen on", "Keep running with lid closed") are exclusive
-- "Keep running with lid closed" radio is disabled when "No time limit" is checked (and checking No time limit resets mode to "Let the screen turn off")
+- the three awake-mode segments ("Screen off", "Screen on", "Lid closed") are exclusive
+- the "Lid closed" segment is disabled with a hint when the ∞ preset is selected (and selecting ∞ resets mode to "Screen off")
 - first use of lid-closed mode from the popover Start button shows the macOS administrator password prompt once
 - CLI never triggers the password prompt (non-interactive lid start returns an error directing user to open popover)
 - a second launch exits immediately and leaves the first instance untouched (acquires exclusive advisory file lock before modifying system state or creating UI)

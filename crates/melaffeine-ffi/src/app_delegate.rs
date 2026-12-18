@@ -10,7 +10,7 @@ use crate::ipc_server::IpcServer;
 use crate::ui::{
     COUNTDOWN_TIMER_TOLERANCE, COUNTDOWN_UPDATE_INTERVAL, ERROR_DURATION_INVALID, MENU_WIDTH,
     NOTICE_THERMAL_CUTOFF, PopoverControls, THERMAL_CHECK_INTERVAL, TITLE_QUIT, UNIT_DAYS_INDEX,
-    UNIT_MINUTES_INDEX, build_content_view,
+    UNIT_MINUTES_INDEX, build_content_view, mode_segment,
 };
 use block2::RcBlock;
 use melaffeine_core::duration::{
@@ -19,16 +19,18 @@ use melaffeine_core::duration::{
 use melaffeine_core::ipc::{IpcCommand, IpcResponse, SessionStatus};
 use melaffeine_core::power::{AssertionKind, PowerController, PowerError};
 use melaffeine_core::presentation::{
-    AwakeMode, SessionActivity, TimeLimit, UiProjection, compute_ui_projection,
+    ActiveTime, AwakeMode, DurationPreset, SessionView, TimeLimit, UiProjection,
+    compute_ui_projection,
 };
 use objc2::encode::RefEncode;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationDelegate, NSButton, NSControlStateValueOn, NSEvent, NSEventMask,
-    NSEventType, NSImage, NSMenu, NSMenuItem, NSPopover, NSPopoverBehavior, NSPopoverDelegate,
-    NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSViewController,
+    NSApplication, NSApplicationDelegate, NSButton, NSControl, NSEvent, NSEventMask, NSEventType,
+    NSImage, NSMenu, NSMenuItem, NSPopover, NSPopoverBehavior, NSPopoverDelegate,
+    NSSegmentedControl, NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
+    NSViewController,
 };
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDateFormatterStyle, NSNotification, NSObject, NSObjectProtocol,
@@ -198,23 +200,28 @@ define_class!(
             self.toggle_popover_relative_to(sender);
         }
 
-        /// Handles awake mode radio button selection changes.
+        /// Handles awake mode segment selection changes.
         #[unsafe(method(awakeModeChanged:))]
-        fn awake_mode_changed(&self, _sender: &NSButton) {
+        fn awake_mode_changed(&self, _sender: &NSSegmentedControl) {
             self.clear_error();
         }
 
-        /// Handles changes to the "No time limit" checkbox.
-        #[unsafe(method(noTimeLimitChanged:))]
-        fn no_time_limit_changed(&self, _sender: &NSButton) {
-            self.with_state(|state| {
-                if state.controls.no_time_limit_button.state() == NSControlStateValueOn
+        /// Handles duration preset selection changes.
+        #[unsafe(method(presetChanged:))]
+        fn preset_changed(&self, _sender: &NSSegmentedControl) {
+            let custom = self.with_state(|state| {
+                let preset = state.controls.preset();
+                if preset.time_limit() == TimeLimit::Unlimited
                     && state.controls.awake_mode() == AwakeMode::LidClosed
                 {
                     state.controls.set_awake_mode(AwakeMode::SystemOnly);
                 }
+                preset == DurationPreset::Custom
             });
             self.clear_error();
+            if custom == Some(true) {
+                self.focus_custom_duration();
+            }
         }
 
         /// Handles clicks on the primary Start / Stop button.
@@ -287,17 +294,11 @@ impl AppDelegate {
         popover.setBehavior(NSPopoverBehavior::Transient);
         popover.setDelegate(Some(ProtocolObject::from_ref(self)));
         let controls = build_content_view(mtm);
-        let height = controls.layout_footer();
+        let height = controls.fitted_height();
         popover.setContentSize(NSSize::new(MENU_WIDTH, height));
 
-        Self::connect_button(
-            &controls.no_time_limit_button,
-            self,
-            sel!(noTimeLimitChanged:),
-        );
-        Self::connect_button(&controls.mode_system_button, self, sel!(awakeModeChanged:));
-        Self::connect_button(&controls.mode_display_button, self, sel!(awakeModeChanged:));
-        Self::connect_button(&controls.mode_lid_button, self, sel!(awakeModeChanged:));
+        Self::connect_button(&controls.preset_control, self, sel!(presetChanged:));
+        Self::connect_button(&controls.mode_control, self, sel!(awakeModeChanged:));
         Self::connect_button(&controls.start_stop_button, self, sel!(startStopClicked:));
         let view_controller = NSViewController::new(mtm);
         view_controller.setView(&controls.view);
@@ -347,7 +348,7 @@ impl AppDelegate {
         self.update_ui();
     }
 
-    fn connect_button(button: &NSButton, target: &Self, action: objc2::runtime::Sel) {
+    fn connect_button(button: &NSControl, target: &Self, action: objc2::runtime::Sel) {
         #[expect(
             unsafe_code,
             reason = "AppKit target pointers must remain valid for action dispatch"
@@ -521,17 +522,18 @@ impl AppDelegate {
                         return Ok((true, None, AwakeMode::SystemOnly));
                     }
 
-                    let no_time_limit =
-                        state.controls.no_time_limit_button.state() == NSControlStateValueOn;
+                    let preset = state.controls.preset();
                     let mode = state.controls.awake_mode();
 
-                    if no_time_limit {
+                    if preset.time_limit() == TimeLimit::Unlimited {
                         let effective_mode = if mode == AwakeMode::LidClosed {
                             AwakeMode::SystemOnly
                         } else {
                             mode
                         };
                         Ok((false, None, effective_mode))
+                    } else if let Some(duration) = preset.fixed_duration() {
+                        Ok((false, Some(duration), mode))
                     } else {
                         let input = state.controls.duration_field.stringValue().to_string();
                         let unit = match state.controls.unit_popup.indexOfSelectedItem() {
@@ -654,6 +656,8 @@ impl AppDelegate {
                 }),
             };
         }
+        // The status card derives its mode from the lid guard installed just above.
+        self.update_ui();
         Ok(())
     }
 
@@ -841,24 +845,17 @@ impl AppDelegate {
     pub fn update_ui(&self) {
         let updated = self.with_state(|state| {
             let active = state.power.is_active();
-            let ends_at = state.power.ends_at();
-            let no_time_limit = if active {
-                ends_at.is_none()
+            let view = if active {
+                SessionView::Active {
+                    mode: Self::active_mode(state),
+                    time: self.active_time(state.power.ends_at()),
+                }
             } else {
-                state.controls.no_time_limit_button.state() == NSControlStateValueOn
+                SessionView::Idle {
+                    preset: state.controls.preset(),
+                }
             };
-            let countdown_text = self.format_countdown(ends_at);
-            let activity = if active {
-                SessionActivity::Active
-            } else {
-                SessionActivity::Idle
-            };
-            let time_limit = if no_time_limit {
-                TimeLimit::Unlimited
-            } else {
-                TimeLimit::Finite
-            };
-            let projection = compute_ui_projection(activity, time_limit, countdown_text);
+            let projection = compute_ui_projection(view);
 
             Self::apply_controls_projection(&state.controls, &projection);
 
@@ -884,7 +881,7 @@ impl AppDelegate {
                 state.controls.error_label.setHidden(true);
             }
 
-            let height = state.controls.layout_footer();
+            let height = state.controls.fitted_height();
             if (state.popover.contentSize().height - height).abs() > f64::EPSILON {
                 state
                     .popover
@@ -911,53 +908,82 @@ impl AppDelegate {
         controls
             .start_stop_button
             .setTitle(&NSString::from_str(projection.start_stop_title));
+        controls.setup_view.setHidden(!projection.setup_visible);
         controls
-            .no_time_limit_button
-            .setEnabled(projection.inputs_enabled);
-        controls
-            .mode_system_button
-            .setEnabled(projection.inputs_enabled);
-        controls
-            .mode_display_button
-            .setEnabled(projection.inputs_enabled);
-        controls
-            .duration_field
-            .setEnabled(projection.duration_enabled);
-        controls.unit_popup.setEnabled(projection.duration_enabled);
-        controls.mode_lid_button.setEnabled(projection.lid_enabled);
-        if let Some(countdown) = &projection.countdown_text {
+            .custom_row
+            .setHidden(!projection.custom_duration_visible);
+        if let Some(lid) = mode_segment(AwakeMode::LidClosed) {
             controls
-                .time_label
-                .setStringValue(&NSString::from_str(countdown));
-            controls.time_label.setHidden(false);
+                .mode_control
+                .setEnabled_forSegment(projection.lid_enabled, lid);
+        }
+        controls
+            .mode_hint_label
+            .setStringValue(&NSString::from_str(projection.mode_hint.unwrap_or("")));
+        controls
+            .mode_hint_label
+            .setHidden(projection.mode_hint.is_none());
+        if let Some(card) = &projection.status {
+            controls
+                .headline_label
+                .setStringValue(&NSString::from_str(&card.headline));
+            controls
+                .detail_label
+                .setStringValue(&NSString::from_str(&card.detail));
+            controls.status_view.setHidden(false);
         } else {
-            controls.time_label.setStringValue(&NSString::from_str(""));
-            controls.time_label.setHidden(true);
+            controls.status_view.setHidden(true);
         }
     }
 
-    /// Formats the countdown string if a finite session is active with a future end time.
-    pub fn format_countdown(&self, ends_at: Option<SystemTime>) -> Option<String> {
-        let ends_at = ends_at?;
-        let remaining = ends_at.duration_since(SystemTime::now()).ok()?;
-        if remaining.is_zero() {
-            return None;
+    /// Mode of the running session, derived from the held assertion and lid guard.
+    fn active_mode(state: &AppState) -> AwakeMode {
+        if state.lid.is_some() {
+            AwakeMode::LidClosed
+        } else if state.power.kind() == Some(AssertionKind::PreventDisplaySleep) {
+            AwakeMode::Display
+        } else {
+            AwakeMode::SystemOnly
         }
+    }
 
-        let compact = format_compact_duration(remaining);
+    /// Formats the remaining time of an active session ending at `ends_at`.
+    pub fn active_time(&self, ends_at: Option<SystemTime>) -> ActiveTime {
+        let Some(ends_at) = ends_at else {
+            return ActiveTime::Unlimited;
+        };
+        let Some(remaining) = ends_at
+            .duration_since(SystemTime::now())
+            .ok()
+            .filter(|remaining| !remaining.is_zero())
+        else {
+            return ActiveTime::Ending;
+        };
+        let Ok(elapsed_since_epoch) = ends_at.duration_since(SystemTime::UNIX_EPOCH) else {
+            return ActiveTime::Ending;
+        };
 
         let _mtm = MainThreadMarker::from(self);
         let formatter = NSDateFormatter::new();
         formatter.setTimeStyle(NSDateFormatterStyle::ShortStyle);
         formatter.setDateStyle(NSDateFormatterStyle::NoStyle);
-
-        let Ok(elapsed_since_epoch) = ends_at.duration_since(SystemTime::UNIX_EPOCH) else {
-            return None;
-        };
         let ns_date = NSDate::dateWithTimeIntervalSince1970(elapsed_since_epoch.as_secs_f64());
-        let time_str = formatter.stringFromDate(&ns_date).to_string();
 
-        Some(format!("Ends at {time_str} · {compact} left"))
+        ActiveTime::Remaining {
+            ends_at: formatter.stringFromDate(&ns_date).to_string(),
+            left: format_compact_duration(remaining),
+        }
+    }
+
+    /// Moves keyboard focus to the custom duration field when the popover is shown.
+    fn focus_custom_duration(&self) {
+        self.with_state(|state| {
+            if let Some(window) = state.controls.duration_field.window()
+                && !window.makeFirstResponder(Some(&state.controls.duration_field))
+            {
+                tracing::debug!("popover window refused focus for the custom duration field");
+            }
+        });
     }
 
     /// Displays an inline error and refreshes the popover layout.
