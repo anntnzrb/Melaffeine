@@ -288,6 +288,7 @@ fn run_harness() -> Option<()> {
     check_tracking_expiry(&harness)?;
     check_native_popover_close(&harness)?;
     check_popover_focus_log(&harness, &files)?;
+    check_custom_duration_focus(&harness, &files)?;
     check_thermal_cutoff(&harness, &files)?;
     check_running_app_lookup();
     check_termination(&harness);
@@ -2220,6 +2221,26 @@ fn capture_logs<T>(path: &std::path::Path, action: impl FnOnce() -> T) -> Option
         .finish();
     let result = tracing::subscriber::with_default(subscriber, action);
     Some((result, harness_value(std::fs::read_to_string(path))?))
+}
+
+fn check_custom_duration_focus(harness: &Harness, files: &IsolatedFiles) -> Option<()> {
+    let popover = open_popover_for_countdown_gate(harness)?;
+    select_preset(harness, DurationPreset::Custom);
+    let ((), log) = capture_logs(&files.dir.join("custom-focus.log"), || {
+        send_preset_changed(harness);
+    })?;
+    assert!(
+        harness.duration_field.currentEditor().is_some(),
+        "choosing Custom must focus the duration field for typing"
+    );
+    assert!(
+        !log.contains("refused focus for the custom duration field"),
+        "successful custom focus must not log a refusal: {log}"
+    );
+    select_preset(harness, DurationPreset::default());
+    send_preset_changed(harness);
+    close_popover_after_countdown_gate(&harness.delegate, &popover);
+    Some(())
 }
 
 fn check_popover_focus_log(harness: &Harness, files: &IsolatedFiles) -> Option<()> {

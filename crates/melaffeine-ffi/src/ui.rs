@@ -8,7 +8,8 @@ use objc2::rc::Retained;
 use objc2_app_kit::{
     NSBezelStyle, NSButton, NSColor, NSControlSize, NSFont, NSFontWeightSemibold,
     NSLayoutAttribute, NSPopUpButton, NSSegmentDistribution, NSSegmentSwitchTracking,
-    NSSegmentedControl, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
+    NSSegmentedControl, NSStackView, NSStackViewDistribution, NSTextField,
+    NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSArray, NSEdgeInsets, NSInteger, NSSize, NSString};
 
@@ -246,10 +247,6 @@ fn build_custom_row(
         NSString::from_str(UNIT_DAYS_TITLE),
     ]));
     unit_popup.selectItemAtIndex(UNIT_HOURS_INDEX);
-    pin_width(
-        &unit_popup,
-        CONTENT_WIDTH - DURATION_FIELD_WIDTH - SPACING_ROW,
-    );
 
     let row = stack(
         mtm,
@@ -257,6 +254,8 @@ fn build_custom_row(
         SPACING_ROW,
         &[&duration_field, &unit_popup],
     );
+    // The field keeps its pinned width; Fill gives the popup the rest of the row.
+    row.setDistribution(NSStackViewDistribution::Fill);
     pin_width(&row, CONTENT_WIDTH);
     (row, duration_field, unit_popup)
 }
