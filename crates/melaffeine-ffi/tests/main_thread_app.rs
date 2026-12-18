@@ -12,8 +12,8 @@ use melaffeine_ffi::app_delegate::{AppDelegate, Interaction, SessionChange};
 use melaffeine_ffi::environment::{AppEnvironment, ThermalSource};
 use melaffeine_ffi::ui::{
     DEFAULT_DURATION_TEXT, ERROR_DURATION_INVALID, TITLE_MODE_DISPLAY, TITLE_MODE_LID,
-    TITLE_MODE_SYSTEM, TITLE_NO_TIME_LIMIT, UNIT_DAYS_INDEX, UNIT_HOURS_INDEX, UNIT_MINUTES_INDEX,
-    build_content_view,
+    TITLE_MODE_SYSTEM, TITLE_NO_TIME_LIMIT, TITLE_SECTION_DURATION, TITLE_SECTION_MODE,
+    UNIT_DAYS_INDEX, UNIT_HOURS_INDEX, UNIT_MINUTES_INDEX, build_content_view,
 };
 use melaffeine_ffi::ui::{MENU_WIDTH, PADDING_OUTER};
 use objc2::runtime::ProtocolObject;
@@ -22,6 +22,7 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn,
     NSEventMask, NSEventTrackingRunLoopMode, NSStatusBarButton, NSStatusItem, NSWindow,
 };
+use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSDate, NSNotification, NSRunLoop, NSString};
 // The custom harness exit status is its single test result.
 fn main() -> ExitCode {
@@ -237,6 +238,8 @@ fn run_harness() -> Option<()> {
     let unrelated = files.dir.join("unrelated.sock");
     let _unrelated_listener = harness_value(std::os::unix::net::UnixListener::bind(&unrelated))?;
     check_initial_controls(mtm);
+    check_initial_layout_geometry(mtm)?;
+    check_footer_layout_geometry(mtm);
     check_stale_recovery(mtm, &app)?;
     check_teardown(mtm, &app)?;
     let harness = initialize_harness(mtm, &app, files.environment())?;
@@ -257,14 +260,20 @@ fn run_harness() -> Option<()> {
     check_interactive_authorization(&harness, &files)?;
     check_fake_lid_session(&harness, &files)?;
     check_inline_errors(&harness)?;
+    check_popover_height_sync(&harness)?;
     check_finite_session(&harness);
     check_finite_session_internals(&harness)?;
     check_countdown(&harness)?;
     check_indefinite_display(&harness)?;
     check_invalid_duration(&harness);
     check_unit_selection(&harness);
+    check_unit_selection_deadlines(&harness)?;
+    check_no_time_limit_display_mode(&harness)?;
     check_failed_quit(&harness, &files)?;
     check_busy_state(&harness)?;
+    check_countdown_timer_popover_gate(&harness)?;
+    check_conflict_notice_projection(&harness)?;
+    check_outside_click_monitor_lifecycle(&harness)?;
     check_popover_session(&harness)?;
     check_ipc_invalid_toggle(&harness);
     check_ipc_finite_start(&harness);
@@ -279,6 +288,505 @@ fn run_harness() -> Option<()> {
     check_termination(&harness);
     render_if_requested(&harness)?;
     check_quit(&harness);
+    Some(())
+}
+
+fn assert_frame(frame: CGRect, expected: (f64, f64, f64, f64), label: &str) {
+    let (x, y, width, height) = expected;
+    assert_eq!(frame.origin.x, x, "{label} frame x coordinate");
+    assert_eq!(frame.origin.y, y, "{label} frame y coordinate");
+    assert_eq!(frame.size.width, width, "{label} frame width");
+    assert_eq!(frame.size.height, height, "{label} frame height");
+}
+
+fn assert_close(actual: f64, expected: f64, label: &str) {
+    assert!(
+        (actual - expected).abs() < 0.000_001,
+        "{label}: expected {expected}, got {actual}"
+    );
+}
+
+fn label_frame(view: &objc2_app_kit::NSView, title: &str) -> Option<CGRect> {
+    for subview in view.subviews() {
+        if let Some(label) = subview.downcast_ref::<objc2_app_kit::NSTextField>()
+            && label.stringValue().to_string() == title
+        {
+            return Some(label.frame());
+        }
+    }
+    None
+}
+
+fn check_initial_layout_geometry(mtm: MainThreadMarker) -> Option<()> {
+    let controls = build_content_view(mtm);
+    assert_eq!(
+        controls.layout_footer(),
+        260.0,
+        "idle popover content must use the exact laid-out height"
+    );
+    let duration_heading = label_frame(&controls.view, TITLE_SECTION_DURATION)?;
+    let mode_heading = label_frame(&controls.view, TITLE_SECTION_MODE)?;
+    let frames = [
+        (
+            controls.view.frame(),
+            (0.0, 0.0, 260.0, 260.0),
+            "content view",
+        ),
+        (
+            duration_heading,
+            (16.0, 228.0, 228.0, 16.0),
+            "duration heading",
+        ),
+        (
+            controls.duration_field.frame(),
+            (16.0, 194.0, 72.0, 28.0),
+            "duration field",
+        ),
+        (
+            controls.unit_popup.frame(),
+            (96.0, 192.0, 148.0, 32.0),
+            "unit popup",
+        ),
+        (
+            controls.no_time_limit_button.frame(),
+            (16.0, 166.0, 228.0, 20.0),
+            "no-time-limit checkbox",
+        ),
+        (mode_heading, (16.0, 136.0, 228.0, 16.0), "mode heading"),
+        (
+            controls.mode_system_button.frame(),
+            (16.0, 112.0, 228.0, 20.0),
+            "system-only radio",
+        ),
+        (
+            controls.mode_display_button.frame(),
+            (16.0, 86.0, 228.0, 20.0),
+            "display radio",
+        ),
+        (
+            controls.mode_lid_button.frame(),
+            (16.0, 60.0, 228.0, 20.0),
+            "lid-closed radio",
+        ),
+        (
+            controls.start_stop_button.frame(),
+            (16.0, 16.0, 228.0, 30.0),
+            "start/stop button",
+        ),
+    ];
+    for (frame, expected, label) in frames {
+        assert_frame(frame, expected, label);
+    }
+    Some(())
+}
+
+fn check_footer_layout_geometry(mtm: MainThreadMarker) {
+    let controls = build_content_view(mtm);
+    assert_eq!(
+        controls.layout_footer(),
+        260.0,
+        "hidden footer labels must leave the idle height unchanged"
+    );
+
+    controls
+        .time_label
+        .setStringValue(&NSString::from_str("Ends at 2:30 PM · 2h 0m left"));
+    controls.time_label.setHidden(false);
+    let time_total = controls.layout_footer();
+    let time_frame = controls.time_label.frame();
+    let time_height = time_frame.size.height;
+    assert_eq!(
+        time_frame.origin.x, 16.0,
+        "time label must use the padded content x coordinate"
+    );
+    assert_eq!(
+        time_frame.size.width, 228.0,
+        "time label must span the padded content width"
+    );
+    assert!(
+        time_height >= 16.0,
+        "visible time label must receive at least one line height: {time_frame:?}"
+    );
+    assert_close(
+        time_total,
+        266.0 + time_height,
+        "time-only footer height must include spacing, label height, and bottom padding",
+    );
+    assert_close(
+        time_total - time_frame.origin.y - time_height,
+        250.0,
+        "time label top placement must follow the fixed top section",
+    );
+
+    controls.error_label.setStringValue(&NSString::from_str(
+        "Enter a whole number from 1 to 365 days.",
+    ));
+    controls.error_label.setHidden(false);
+    let both_total = controls.layout_footer();
+    let error_frame = controls.error_label.frame();
+    let error_height = error_frame.size.height;
+    assert_eq!(
+        error_frame.origin.x, 16.0,
+        "error label must use the padded content x coordinate"
+    );
+    assert_eq!(
+        error_frame.size.width, 228.0,
+        "error label must span the padded content width"
+    );
+    assert!(
+        error_height >= 16.0,
+        "visible error label must receive at least one line height: {error_frame:?}"
+    );
+    assert_close(
+        both_total,
+        272.0 + time_height + error_height,
+        "two-line footer height must include both labels, spacing, and bottom padding",
+    );
+    assert_close(
+        both_total - error_frame.origin.y - error_height,
+        256.0 + time_height,
+        "error label top placement must follow the visible time label",
+    );
+
+    controls.time_label.setHidden(true);
+    controls.error_label.setHidden(true);
+    assert_eq!(
+        controls.layout_footer(),
+        260.0,
+        "hiding both footer labels must restore the idle height"
+    );
+}
+
+fn popover_height_matches_layout(harness: &Harness, context: &str) -> Option<()> {
+    let state = harness_value(harness.delegate.ivars().state.try_borrow())?;
+    let state = state.as_ref()?;
+    let expected = state.controls.layout_footer();
+    assert_close(state.popover.contentSize().height, expected, context);
+    Some(())
+}
+
+fn check_popover_height_sync(harness: &Harness) -> Option<()> {
+    popover_height_matches_layout(
+        harness,
+        "idle popover height must match its laid-out content",
+    )?;
+    harness.delegate.show_error("Test Error Message");
+    popover_height_matches_layout(
+        harness,
+        "error popover height must match its laid-out content",
+    )?;
+    harness.delegate.clear_error();
+    popover_height_matches_layout(
+        harness,
+        "cleared popover height must match its laid-out content",
+    )?;
+    Some(())
+}
+
+fn remaining_power_time(harness: &Harness) -> Option<Duration> {
+    let state = harness.delegate.ivars().state.try_borrow().ok()?;
+    let ends_at = state.as_ref()?.power.ends_at()?;
+    ends_at.duration_since(SystemTime::now()).ok()
+}
+
+fn check_unit_selection_deadlines(harness: &Harness) -> Option<()> {
+    let delegate = &*harness.delegate;
+    harness
+        .no_time_limit_button
+        .setState(NSControlStateValueOff);
+    harness.mode_system_button.setState(NSControlStateValueOn);
+    harness.mode_display_button.setState(NSControlStateValueOff);
+    harness.mode_lid_button.setState(NSControlStateValueOff);
+
+    for (input, unit_index, minimum, maximum, label) in [
+        (
+            "1",
+            UNIT_MINUTES_INDEX,
+            Duration::from_secs(30),
+            Duration::from_secs(90),
+            "one minute",
+        ),
+        (
+            "3",
+            UNIT_HOURS_INDEX,
+            Duration::from_mins(170),
+            Duration::from_mins(190),
+            "three hours",
+        ),
+        (
+            "2",
+            UNIT_DAYS_INDEX,
+            Duration::from_hours(47),
+            Duration::from_hours(49),
+            "two days",
+        ),
+    ] {
+        harness
+            .duration_field
+            .setStringValue(&NSString::from_str(input));
+        harness.unit_popup.selectItemAtIndex(unit_index);
+        assert_eq!(
+            delegate
+                .handle_start_stop(Interaction::Interactive)
+                .map_err(|error| error.to_string()),
+            Ok(SessionChange::Started),
+            "{label} session must start"
+        );
+        let remaining = remaining_power_time(harness)?;
+        assert!(
+            remaining >= minimum && remaining <= maximum,
+            "{label} selection must produce a deadline in its unit: remaining {remaining:?}, expected {minimum:?}..={maximum:?}"
+        );
+        assert_eq!(
+            delegate.stop_session().map_err(|error| error.to_string()),
+            Ok(()),
+            "stop {label} session"
+        );
+    }
+    Some(())
+}
+
+fn check_no_time_limit_display_mode(harness: &Harness) -> Option<()> {
+    let delegate = &*harness.delegate;
+    harness.no_time_limit_button.setState(NSControlStateValueOn);
+    delegate
+        .ivars()
+        .state
+        .borrow()
+        .as_ref()?
+        .controls
+        .set_awake_mode(AwakeMode::Display);
+    assert_eq!(
+        delegate
+            .handle_start_stop(Interaction::Interactive)
+            .map_err(|error| error.to_string()),
+        Ok(SessionChange::Started),
+        "no-time-limit display session must start"
+    );
+    {
+        let state = delegate.ivars().state.try_borrow().ok()?;
+        let state = state.as_ref()?;
+        assert_eq!(
+            state.power.kind(),
+            Some(AssertionKind::PreventDisplaySleep),
+            "no-time-limit display mode must hold a display assertion"
+        );
+        assert!(
+            state.power.ends_at().is_none(),
+            "no-time-limit display mode must not create a deadline"
+        );
+    }
+    assert_eq!(
+        delegate
+            .handle_start_stop(Interaction::Interactive)
+            .map_err(|error| error.to_string()),
+        Ok(SessionChange::Stopped),
+        "no-time-limit display session must stop"
+    );
+    harness
+        .no_time_limit_button
+        .setState(NSControlStateValueOff);
+    delegate
+        .ivars()
+        .state
+        .borrow()
+        .as_ref()?
+        .controls
+        .set_awake_mode(AwakeMode::SystemOnly);
+    delegate.update_ui();
+    Some(())
+}
+
+fn countdown_timer_is_present(delegate: &AppDelegate) -> Option<bool> {
+    let state = delegate.ivars().state.try_borrow().ok()?;
+    Some(state.as_ref()?.countdown_timer.is_some())
+}
+
+fn start_system_session(delegate: &AppDelegate, duration: Option<Duration>, label: &str) {
+    let response = delegate.execute_ipc_command(&IpcCommand::Start {
+        duration,
+        kind: AssertionKind::PreventSystemSleep,
+    });
+    assert!(
+        matches!(response, IpcResponse::Ok(_)),
+        "{label} session must start: {response:?}"
+    );
+}
+
+fn stop_system_session(delegate: &AppDelegate, label: &str) {
+    assert_eq!(
+        delegate.stop_session().map_err(|error| error.to_string()),
+        Ok(()),
+        "stop {label} session"
+    );
+}
+
+fn open_popover_for_countdown_gate(
+    harness: &Harness,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSPopover>> {
+    let delegate = &*harness.delegate;
+    let mtm = MainThreadMarker::from(delegate);
+    let button = harness.status_item.button(mtm)?;
+    wait_for_status_item_button_visibility(&harness.status_item, &button);
+    delegate.toggle_popover_relative_to(&button);
+    let popover = delegate
+        .ivars()
+        .state
+        .try_borrow()
+        .ok()?
+        .as_ref()?
+        .popover
+        .clone();
+    let opening = Instant::now();
+    while !popover.isShown() && opening.elapsed() < Duration::from_secs(3) {
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05));
+    }
+    assert!(popover.isShown(), "countdown gate test must open popover");
+    Some(popover)
+}
+
+fn close_popover_after_countdown_gate(delegate: &AppDelegate, popover: &objc2_app_kit::NSPopover) {
+    delegate.close_popover();
+    let closing = Instant::now();
+    while popover.isShown() && closing.elapsed() < Duration::from_secs(3) {
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05));
+    }
+    assert!(
+        !popover.isShown(),
+        "countdown gate test must close its popover"
+    );
+}
+
+fn check_countdown_timer_popover_gate(harness: &Harness) -> Option<()> {
+    let delegate = &*harness.delegate;
+    start_system_session(
+        delegate,
+        Some(Duration::from_hours(2)),
+        "finite hidden-popover",
+    );
+    {
+        let state = delegate.ivars().state.try_borrow().ok()?;
+        let state = state.as_ref()?;
+        assert!(
+            !state.popover.isShown(),
+            "countdown gate fixture must begin with a closed popover"
+        );
+    }
+    assert_eq!(
+        countdown_timer_is_present(delegate),
+        Some(false),
+        "finite active sessions must not run countdown updates while the popover is closed"
+    );
+    stop_system_session(delegate, "hidden-popover finite");
+
+    let popover = open_popover_for_countdown_gate(harness)?;
+    assert_eq!(
+        countdown_timer_is_present(delegate),
+        Some(false),
+        "an idle open popover must not run countdown updates"
+    );
+
+    start_system_session(
+        delegate,
+        Some(Duration::from_hours(2)),
+        "finite open-popover",
+    );
+    assert_eq!(
+        countdown_timer_is_present(delegate),
+        Some(true),
+        "finite active sessions must run countdown updates while the popover is open"
+    );
+    stop_system_session(delegate, "open-popover finite");
+
+    start_system_session(delegate, None, "indefinite open-popover");
+    assert_eq!(
+        countdown_timer_is_present(delegate),
+        Some(false),
+        "indefinite sessions must not run countdown updates without a deadline"
+    );
+    stop_system_session(delegate, "open-popover indefinite");
+    close_popover_after_countdown_gate(delegate, &popover);
+    Some(())
+}
+
+fn check_conflict_notice_projection(harness: &Harness) -> Option<()> {
+    let delegate = &*harness.delegate;
+    {
+        let mut state = delegate.ivars().state.try_borrow_mut().ok()?;
+        state.as_mut()?.conflict_notice = Some("Caffeine");
+    }
+    delegate.update_ui();
+    assert_eq!(
+        harness.error_label.stringValue().to_string(),
+        "Note: Caffeine is also running.",
+        "idle conflict notice must name the competing app"
+    );
+    assert!(
+        !harness.error_label.isHidden(),
+        "idle conflict notice must be visible"
+    );
+
+    assert_eq!(
+        delegate
+            .start_session(None, AssertionKind::PreventSystemSleep)
+            .map_err(|error| error.to_string()),
+        Ok(()),
+        "conflict projection fixture must start power"
+    );
+    assert!(
+        harness.error_label.isHidden(),
+        "active sessions must hide the idle-only conflict notice"
+    );
+    assert_eq!(
+        delegate.stop_session().map_err(|error| error.to_string()),
+        Ok(()),
+        "stop conflict projection fixture"
+    );
+    assert_eq!(
+        harness.error_label.stringValue().to_string(),
+        "Note: Caffeine is also running.",
+        "returning to idle must restore the conflict notice"
+    );
+
+    {
+        let mut state = delegate.ivars().state.try_borrow_mut().ok()?;
+        state.as_mut()?.conflict_notice = None;
+    }
+    delegate.update_ui();
+    assert!(
+        harness.error_label.isHidden(),
+        "removing the conflict must hide the notice"
+    );
+    Some(())
+}
+
+fn outside_click_monitor_is_present(delegate: &AppDelegate) -> Option<bool> {
+    let state = delegate.ivars().state.try_borrow().ok()?;
+    Some(state.as_ref()?.outside_click_monitor.is_some())
+}
+
+fn check_outside_click_monitor_lifecycle(harness: &Harness) -> Option<()> {
+    let delegate = &*harness.delegate;
+    delegate.remove_outside_click_monitor();
+    assert!(
+        !outside_click_monitor_is_present(delegate)?,
+        "monitor fixture must begin without an outside-click monitor"
+    );
+    delegate.install_outside_click_monitor();
+    assert!(
+        outside_click_monitor_is_present(delegate)?,
+        "opening the popover monitor must retain a live monitor token"
+    );
+    delegate.install_outside_click_monitor();
+    assert!(
+        outside_click_monitor_is_present(delegate)?,
+        "reinstalling the outside-click monitor must retain exactly one replacement token"
+    );
+    delegate.remove_outside_click_monitor();
+    assert!(
+        !outside_click_monitor_is_present(delegate)?,
+        "removing the outside-click monitor must release its token"
+    );
     Some(())
 }
 
@@ -1364,7 +1872,8 @@ fn check_popover_session(harness: &Harness) -> Option<()> {
     let start_stop_button = &*harness.start_stop_button;
     let status_item = &*harness.status_item;
     let mtm = MainThreadMarker::from(&*harness.delegate);
-    // Popover toggle
+    // Popover toggle. Status-bar layout is asynchronous in AppKit; a real click
+    // can only occur after the button has a non-empty window frame.
     if let Some(button) = status_item.button(mtm) {
         wait_for_status_item_button_visibility(status_item, &button);
         delegate.toggle_popover_relative_to(&button);
