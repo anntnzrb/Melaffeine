@@ -160,6 +160,49 @@ fn power_error_display_contains_code() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn power_controller_debug_reports_session_projection() {
+    let mut controller = PowerController::new(MockAssertionProvider::default());
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+
+    let idle_debug = format!("{controller:?}");
+    assert!(
+        idle_debug.contains("is_active: false"),
+        "idle debug output must report inactivity: {idle_debug}"
+    );
+    assert!(
+        idle_debug.contains("kind: None"),
+        "idle debug output must report no assertion kind: {idle_debug}"
+    );
+    assert!(
+        idle_debug.contains("ends_at: None"),
+        "idle debug output must report no deadline: {idle_debug}"
+    );
+
+    assert_eq!(
+        controller.start(
+            Some(Duration::from_mins(30)),
+            AssertionKind::PreventDisplaySleep,
+            now
+        ),
+        Ok(()),
+        "finite display session must start"
+    );
+    let active_debug = format!("{controller:?}");
+    assert!(
+        active_debug.contains("is_active: true"),
+        "active debug output must report activity: {active_debug}"
+    );
+    assert!(
+        active_debug.contains("kind: Some(PreventDisplaySleep)"),
+        "display session debug output must report display prevention: {active_debug}"
+    );
+    assert!(
+        active_debug.contains("ends_at: Some"),
+        "finite session debug output must report a deadline: {active_debug}"
+    );
+}
+
+#[test]
 fn power_controller_new_initializes_inactive_controller() {
     let mock = MockAssertionProvider::default();
     let controller = PowerController::new(mock.clone());
