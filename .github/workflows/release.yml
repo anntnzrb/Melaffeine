@@ -3,10 +3,22 @@ name: Release
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.gitignore'
+    # Release only when a shipped input changes: app and CLI sources, manifests, the
+    # lockfile, bundle resources, the Nix build, or the toolchain. Pushes that touch only
+    # tests, fuzzing, docs, CI, or gate configuration skip the release. Inline
+    # `#[cfg(test)]` and `#[cfg(kani)]` code in `src/` still counts as source.
+    # Use workflow_dispatch to force a release.
+    paths:
+      - 'crates/**'
+      - '!crates/*/tests/**'
+      - '!crates/*/benches/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'Resources/**'
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/**'
+      - 'rust-toolchain.toml'
   workflow_dispatch:
 
 permissions:
