@@ -127,13 +127,6 @@ impl PopoverControls {
         select_segment(&self.mode_control, mode.index());
     }
 
-    /// Whether the lid-closed segment can be selected.
-    #[must_use]
-    pub fn lid_enabled(&self) -> bool {
-        mode_segment(AwakeMode::LidClosed)
-            .is_some_and(|index| self.mode_control.isEnabledForSegment(index))
-    }
-
     /// Lays out the visible controls, sizes the root view to fit, and returns its height.
     #[must_use]
     pub fn fitted_height(&self) -> f64 {
