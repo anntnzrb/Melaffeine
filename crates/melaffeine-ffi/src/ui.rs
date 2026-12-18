@@ -213,10 +213,21 @@ fn segmented_control<'a>(
     mtm: MainThreadMarker,
     segments: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
 ) -> Retained<NSSegmentedControl> {
+    let control = NSSegmentedControl::new(mtm);
+    control.setSegmentCount(NSInteger::try_from(segments.len()).unwrap_or_default());
+    for (index, (label, tool_tip)) in (0..).zip(segments) {
+        control.setLabel_forSegment(&NSString::from_str(label), index);
+        if !tool_tip.is_empty() {
+            control.setToolTip_forSegment(Some(&NSString::from_str(tool_tip)), index);
         }
     }
+    control.setTrackingMode(NSSegmentSwitchTracking::SelectOne);
+    control.setSegmentDistribution(NSSegmentDistribution::FillEqually);
+    pin_width(&control, CONTENT_WIDTH);
+    control
 }
-fn build_duration_row(
+
+fn build_custom_row(
     mtm: MainThreadMarker,
 ) -> (
     Retained<NSStackView>,

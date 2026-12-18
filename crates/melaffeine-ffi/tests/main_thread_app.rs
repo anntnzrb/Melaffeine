@@ -463,6 +463,10 @@ fn check_initial_layout_geometry(mtm: MainThreadMarker) -> Option<()> {
         assert!(view.isHidden(), "idle default must hide the {label}");
     }
     assert_eq!(
+        controls.start_stop_button.keyEquivalent().to_string(),
+        "\r",
+        "Start must be the default button so Return starts a session"
+    );
     Some(())
 }
 

@@ -10,6 +10,7 @@ Tiny native macOS menu-bar utility for keeping the Mac awake.
 - Duration presets: 30m, 1h, 2h (default), 4h, ∞ (no time limit), or Custom minutes/hours/days.
 - While a session runs, the popover shows a status card with the time left, the end time, and the mode.
 - Three exclusive modes while active: Screen off (default), Screen on, or Lid closed (finite timers only).
+- Return starts a session from the popover.
 - No persisted active state after reboot/relaunch.
 - No Dock icon.
 - Full CLI control via `melaffeine` command-line tool (Unix domain socket IPC).

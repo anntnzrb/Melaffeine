@@ -174,6 +174,7 @@ Functional QA checklist:
 - finite duration auto-stops and UI/icon sync back to off
 - finite active session shows a status card ("<compact> left", "Ends at <time>", mode) instead of the setup controls
 - Return triggers Start (default button, accent tinted)
+- Custom preset reveals the duration field and unit popup; other presets hide it
 - finite duration accepts minutes/hours/days, rejects zero, negative, non-numeric, decimal, and excessive values (>365 days)
 - `pmset -g assertions` confirms `PreventUserIdleSystemSleep` / `PreventUserIdleDisplaySleep`
 - the three awake-mode segments ("Screen off", "Screen on", "Lid closed") are exclusive
