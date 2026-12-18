@@ -1374,6 +1374,18 @@ fn check_initial_controls(mtm: MainThreadMarker) {
     // 1. Test build_content_view
     let controls = build_content_view(mtm);
     assert_eq!(
+        controls.preset(),
+        DurationPreset::TwoHours,
+        "the default preset must be selected"
+    );
+    controls.set_preset(DurationPreset::Unlimited);
+    assert_eq!(
+        controls.preset(),
+        DurationPreset::Unlimited,
+        "set_preset must select the requested segment"
+    );
+    controls.set_preset(DurationPreset::default());
+    assert_eq!(
         controls
             .preset_control
             .toolTipForSegment(segment_of(DurationPreset::Unlimited.index()))
