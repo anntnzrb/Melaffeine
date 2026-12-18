@@ -242,7 +242,8 @@ fn run_harness() -> Option<()> {
     let _unrelated_listener = harness_value(std::os::unix::net::UnixListener::bind(&unrelated))?;
     check_initial_controls(mtm);
     check_initial_layout_geometry(mtm)?;
-    check_footer_layout_geometry(mtm);
+    check_footer_layout_geometry(mtm)?;
+    check_windowed_fitting(mtm);
     check_stale_recovery(mtm, &app)?;
     check_teardown(mtm, &app)?;
     let harness = initialize_harness(mtm, &app, files.environment())?;
@@ -538,25 +539,113 @@ fn check_footer_layout_geometry(mtm: MainThreadMarker) -> Option<()> {
         "hiding the error must restore the idle height",
     );
 
-    assert_close(
-        both_total - error_frame.origin.y - error_height,
-        256.0 + time_height,
-        "error label top placement must follow the visible time label",
-    );
+    check_status_card_geometry(&controls, idle);
+    Some(())
+}
 
-    controls.time_label.setHidden(true);
-    controls.error_label.setHidden(true);
-    assert_eq!(
-        controls.layout_footer(),
-        260.0,
-        "hiding both footer labels must restore the idle height"
+/// A window pins its content view's size; fitting must still follow the content.
+fn check_windowed_fitting(mtm: MainThreadMarker) {
+    use objc2_app_kit::{NSBackingStoreType, NSWindowStyleMask};
+    let controls = build_content_view(mtm);
+    let idle = controls.fitted_height();
+    #[expect(
+        unsafe_code,
+        reason = "NSWindow initialization requires a main-thread receiver and valid geometry"
+    )]
+    // SAFETY: MainThreadMarker proves the main thread; the frame, backing mode and style are valid.
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            mtm.alloc(),
+            CGRect::new(
+                objc2_core_foundation::CGPoint::new(0.0, 0.0),
+                objc2_core_foundation::CGSize::new(MENU_WIDTH, idle),
+            ),
+            NSWindowStyleMask::Borderless,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
+    #[expect(
+        unsafe_code,
+        reason = "Disable release-on-close so the retained window owns its lifetime"
+    )]
+    // SAFETY: the window is retained by this scope and never closed through AppKit.
+    unsafe {
+        window.setReleasedWhenClosed(false);
+    }
+    window.setContentView(Some(&controls.view));
+    assert_close(
+        controls.fitted_height(),
+        idle,
+        "hosting in a window must not change the idle fitting height",
+    );
+    controls.setup_view.setHidden(true);
+    controls
+        .headline_label
+        .setStringValue(&NSString::from_str("2h 0m left"));
+    controls.status_view.setHidden(false);
+    let active = controls.fitted_height();
+    assert!(
+        active < idle,
+        "a windowed view must shrink to the active card: {active} vs {idle}"
+    );
+    controls.status_view.setHidden(true);
+    controls.setup_view.setHidden(false);
+    controls
+        .error_label
+        .setStringValue(&NSString::from_str(ERROR_DURATION_INVALID));
+    controls.error_label.setHidden(false);
+    let with_error = controls.fitted_height();
+    assert!(
+        with_error > idle,
+        "a windowed view must grow for an error: {with_error} vs {idle}"
+    );
+}
+
+fn check_status_card_geometry(controls: &PopoverControls, idle: f64) {
+    controls.setup_view.setHidden(true);
+    controls
+        .headline_label
+        .setStringValue(&NSString::from_str("1h 59m left"));
+    controls.detail_label.setStringValue(&NSString::from_str(
+        "Ends at 2:30 PM\nLet the screen turn off",
+    ));
+    controls.status_view.setHidden(false);
+    let active = controls.fitted_height();
+    assert!(
+        active < idle,
+        "the active status card must be more compact than the setup form: {active} vs {idle}"
+    );
+    assert_stacked(
+        controls,
+        &[
+            (
+                root_frame(controls, &controls.headline_label),
+                "status headline",
+            ),
+            (
+                root_frame(controls, &controls.detail_label),
+                "status detail",
+            ),
+            (
+                root_frame(controls, &controls.start_stop_button),
+                "start/stop button",
+            ),
+        ],
+    );
+    controls.status_view.setHidden(true);
+    controls.setup_view.setHidden(false);
+    assert_close(
+        controls.fitted_height(),
+        idle,
+        "returning to setup must restore the idle height",
     );
 }
 
 fn popover_height_matches_layout(harness: &Harness, context: &str) -> Option<()> {
     let state = harness_value(harness.delegate.ivars().state.try_borrow())?;
     let state = state.as_ref()?;
-    let expected = state.controls.layout_footer();
+    let expected = state.controls.fitted_height();
     assert_close(state.popover.contentSize().height, expected, context);
     Some(())
 }
@@ -1802,35 +1891,39 @@ fn check_finite_session_internals(harness: &Harness) -> Option<()> {
 
 fn check_countdown(harness: &Harness) -> Option<()> {
     let delegate = &*harness.delegate;
-    let mode_lid_button = &*harness.mode_lid_button;
     let start_stop_button = &*harness.start_stop_button;
     let future_end = SystemTime::now().checked_add(Duration::from_mins(15))?;
-    let countdown_res = delegate.format_countdown(Some(future_end));
+    let countdown = delegate.active_time(Some(future_end));
+    let ActiveTime::Remaining { ends_at, left } = &countdown else {
+        assert!(
+            matches!(countdown, ActiveTime::Remaining { .. }),
+            "a future deadline must report remaining time: {countdown:?}"
+        );
+        return None;
+    };
+    assert!(!ends_at.is_empty(), "end time must be localized text");
     assert!(
-        countdown_res.is_some(),
-        "Expected condition: countdown_res.is_some()"
+        left.ends_with('m'),
+        "remaining time must use compact minutes: {left}"
     );
-    let countdown_str = countdown_res?;
     assert!(
-        countdown_str.starts_with("Ends at "),
-        "Expected condition: countdown_str.starts_with(\"Ends at \")"
-    );
-    assert!(
-        countdown_str.contains(" · "),
-        "Expected condition: countdown_str.contains(\" · \")"
-    );
-    assert!(
-        countdown_str.ends_with(" left"),
-        "Expected condition: countdown_str.ends_with(\" left\")"
+        harness
+            .headline_label
+            .stringValue()
+            .to_string()
+            .ends_with(" left"),
+        "the active card headline must show the remaining time"
     );
     let past_end = SystemTime::now().checked_sub(Duration::from_secs(10))?;
-    assert!(
-        delegate.format_countdown(Some(past_end)).is_none(),
-        "Expected condition: delegate.format_countdown(Some(past_end)).is_none()"
+    assert_eq!(
+        delegate.active_time(Some(past_end)),
+        ActiveTime::Ending,
+        "a passed deadline must read as ending"
     );
-    assert!(
-        delegate.format_countdown(None).is_none(),
-        "Expected condition: delegate.format_countdown(None).is_none()"
+    assert_eq!(
+        delegate.active_time(None),
+        ActiveTime::Unlimited,
+        "a session without a deadline must read as unlimited"
     );
 
     // Stop session
@@ -1856,15 +1949,13 @@ fn check_countdown(harness: &Harness) -> Option<()> {
 
 fn check_indefinite_display(harness: &Harness) -> Option<()> {
     let delegate = &*harness.delegate;
-    let no_time_limit_button = &*harness.no_time_limit_button;
-    let mode_lid_button = &*harness.mode_lid_button;
     let start_stop_button = &*harness.start_stop_button;
     // Indefinite session start / stop with display awake
-    no_time_limit_button.setState(NSControlStateValueOn);
+    select_preset(harness, DurationPreset::Unlimited);
     delegate.update_ui();
     assert!(
-        !mode_lid_button.isEnabled(),
-        "Expected condition: !mode_lid_button.isEnabled()"
+        !harness.mode_control.isEnabledForSegment(LID_SEGMENT),
+        "Expected condition: !harness.mode_control.isEnabledForSegment(LID_SEGMENT)"
     );
     delegate
         .ivars()

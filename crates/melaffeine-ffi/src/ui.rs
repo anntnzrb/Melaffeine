@@ -228,49 +228,40 @@ fn build_duration_row(
     duration_field.setPlaceholderString(Some(&NSString::from_str(DURATION_PLACEHOLDER)));
     pin_width(&duration_field, DURATION_FIELD_WIDTH);
 
+    let unit_popup = NSPopUpButton::new(mtm);
+    unit_popup.addItemsWithTitles(&NSArray::from_retained_slice(&[
         NSString::from_str(UNIT_MINUTES_TITLE),
         NSString::from_str(UNIT_HOURS_TITLE),
         NSString::from_str(UNIT_DAYS_TITLE),
-    ]);
-    unit_popup.addItemsWithTitles(&unit_titles);
+    ]));
     unit_popup.selectItemAtIndex(UNIT_HOURS_INDEX);
-    unit_popup.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+    pin_width(
+        &unit_popup,
+        CONTENT_WIDTH - DURATION_FIELD_WIDTH - SPACING_ROW,
+    );
 
-    (duration_field, unit_popup)
+    let row = stack(
+        mtm,
+        NSUserInterfaceLayoutOrientation::Horizontal,
+        SPACING_ROW,
+        &[&duration_field, &unit_popup],
+    );
+    pin_width(&row, CONTENT_WIDTH);
+    (row, duration_field, unit_popup)
 }
 
-fn build_mode_radios(
-    mtm: MainThreadMarker,
-) -> (Retained<NSButton>, Retained<NSButton>, Retained<NSButton>) {
+fn build_start_stop_button(mtm: MainThreadMarker) -> Retained<NSButton> {
     #[expect(
         unsafe_code,
         reason = "AppKit control construction accepts optional target/action pointers"
     )]
-    // SAFETY: radioButtonWithTitle_target_action is called on the main thread. Both target and action are None, so no callback ABI is required.
-    let mode_system_button = unsafe {
-        NSButton::radioButtonWithTitle_target_action(
-            &NSString::from_str(TITLE_MODE_SYSTEM),
-            None,
-            None,
-            mtm,
-        )
+    // SAFETY: buttonWithTitle_target_action is called on the main thread. Both target and action are None, so no callback ABI is required.
+    let button = unsafe {
+        NSButton::buttonWithTitle_target_action(&NSString::from_str(TITLE_START), None, None, mtm)
     };
-    mode_system_button.setState(NSControlStateValueOn);
-
-    #[expect(
-        unsafe_code,
-        reason = "AppKit control construction accepts optional target/action pointers"
-    )]
-    // SAFETY: radioButtonWithTitle_target_action is called on the main thread. Both target and action are None, so no callback ABI is required.
-    let mode_display_button = unsafe {
-        NSButton::radioButtonWithTitle_target_action(
-            &NSString::from_str(TITLE_MODE_DISPLAY),
-            None,
-            None,
-            mtm,
-        )
-    };
-    mode_display_button.setState(NSControlStateValueOff);
+    button.setBezelStyle(NSBezelStyle::Push);
+    // Return makes it the default button, which macOS tints with the accent color.
+    button.setKeyEquivalent(&NSString::from_str("\r"));
     button.setControlSize(if objc2::available!(macos = 26.0) {
         NSControlSize::ExtraLarge
     } else {

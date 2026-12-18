@@ -166,6 +166,48 @@ pub enum TimeLimit {
     Unlimited,
 }
 
+/// Remaining time of an active session, already formatted for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActiveTime {
+    /// The session has no deadline.
+    Unlimited,
+    /// The session ends at `ends_at` with `left` remaining.
+    Remaining {
+        /// Localized wall-clock end time.
+        ends_at: String,
+        /// Compact remaining duration.
+        left: String,
+    },
+    /// The deadline has passed and the expiry timer is about to stop the session.
+    Ending,
+}
+
+/// Model state that the popover renders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionView {
+    /// No session is running; the setup controls are shown.
+    Idle {
+        /// Currently selected duration preset.
+        preset: DurationPreset,
+    },
+    /// A session is running; the status card is shown.
+    Active {
+        /// Mode the running session uses.
+        mode: AwakeMode,
+        /// Remaining time of the running session.
+        time: ActiveTime,
+    },
+}
+
+/// Text of the active-session status card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusCard {
+    /// Large primary line.
+    pub headline: String,
+    /// Secondary lines under the headline.
+    pub detail: String,
+}
+
 /// A projection representing the state of all UI elements in the popover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiProjection {
@@ -173,43 +215,60 @@ pub struct UiProjection {
     pub start_stop_title: &'static str,
     /// SF Symbol icon name for the status item ("cup.and.saucer" or "cup.and.saucer.fill").
     pub status_icon: &'static str,
-    /// Whether general inputs (no time limit checkbox, system/display radios) are enabled.
-    pub inputs_enabled: bool,
-    /// Whether finite-session duration inputs (duration field, unit popup) are enabled.
-    pub duration_enabled: bool,
-    /// Whether the lid-closed radio button is enabled.
+    /// Whether the idle setup section (presets and modes) is visible.
+    pub setup_visible: bool,
+    /// Whether the custom duration field and unit popup are visible.
+    pub custom_duration_visible: bool,
+    /// Whether the lid-closed mode segment is enabled.
     pub lid_enabled: bool,
-    /// Optional formatted countdown text if an active finite session is running.
-    pub countdown_text: Option<String>,
+    /// Optional hint under the mode control.
+    pub mode_hint: Option<&'static str>,
+    /// Status card shown while a session is active.
+    pub status: Option<StatusCard>,
 }
 
-/// Computes the declarative UI projection given the session activity,
-/// selected time limit, and optional formatted countdown text.
+/// Computes the declarative UI projection for `view`.
 #[must_use]
-pub fn compute_ui_projection(
-    activity: SessionActivity,
-    time_limit: TimeLimit,
-    countdown_text: Option<String>,
-) -> UiProjection {
-    match activity {
-        SessionActivity::Active => UiProjection {
+pub fn compute_ui_projection(view: SessionView) -> UiProjection {
+    match view {
+        SessionView::Active { mode, time } => UiProjection {
             start_stop_title: TITLE_STOP,
             status_icon: ICON_ACTIVE,
-            inputs_enabled: false,
-            duration_enabled: false,
+            setup_visible: false,
+            custom_duration_visible: false,
             lid_enabled: false,
-            countdown_text,
+            mode_hint: None,
+            status: Some(status_card(mode, time)),
         },
-        SessionActivity::Idle => {
-            let finite = time_limit == TimeLimit::Finite;
+        SessionView::Idle { preset } => {
+            let finite = preset.time_limit() == TimeLimit::Finite;
             UiProjection {
                 start_stop_title: TITLE_START,
                 status_icon: ICON_INACTIVE,
-                inputs_enabled: true,
-                duration_enabled: finite,
+                setup_visible: true,
+                custom_duration_visible: preset == DurationPreset::Custom,
                 lid_enabled: finite,
-                countdown_text: None,
+                mode_hint: (!finite).then_some(HINT_LID_NEEDS_LIMIT),
+                status: None,
             }
         }
+    }
+}
+
+fn status_card(mode: AwakeMode, time: ActiveTime) -> StatusCard {
+    let description = mode.description();
+    match time {
+        ActiveTime::Unlimited => StatusCard {
+            headline: String::from(HEADLINE_UNLIMITED),
+            detail: format!("{TITLE_NO_TIME_LIMIT}\n{description}"),
+        },
+        ActiveTime::Remaining { ends_at, left } => StatusCard {
+            headline: format!("{left} left"),
+            detail: format!("Ends at {ends_at}\n{description}"),
+        },
+        ActiveTime::Ending => StatusCard {
+            headline: String::from(HEADLINE_ENDING),
+            detail: String::from(description),
+        },
     }
 }

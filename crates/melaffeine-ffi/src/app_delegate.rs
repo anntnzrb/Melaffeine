@@ -843,24 +843,17 @@ impl AppDelegate {
     pub fn update_ui(&self) {
         let updated = self.with_state(|state| {
             let active = state.power.is_active();
-            let ends_at = state.power.ends_at();
-            let no_time_limit = if active {
-                ends_at.is_none()
+            let view = if active {
+                SessionView::Active {
+                    mode: Self::active_mode(state),
+                    time: self.active_time(state.power.ends_at()),
+                }
             } else {
-                state.controls.no_time_limit_button.state() == NSControlStateValueOn
+                SessionView::Idle {
+                    preset: state.controls.preset(),
+                }
             };
-            let countdown_text = self.format_countdown(ends_at);
-            let activity = if active {
-                SessionActivity::Active
-            } else {
-                SessionActivity::Idle
-            };
-            let time_limit = if no_time_limit {
-                TimeLimit::Unlimited
-            } else {
-                TimeLimit::Finite
-            };
-            let projection = compute_ui_projection(activity, time_limit, countdown_text);
+            let projection = compute_ui_projection(view);
 
             Self::apply_controls_projection(&state.controls, &projection);
 
@@ -886,7 +879,7 @@ impl AppDelegate {
                 state.controls.error_label.setHidden(true);
             }
 
-            let height = state.controls.layout_footer();
+            let height = state.controls.fitted_height();
             if (state.popover.contentSize().height - height).abs() > f64::EPSILON {
                 state
                     .popover
@@ -913,53 +906,82 @@ impl AppDelegate {
         controls
             .start_stop_button
             .setTitle(&NSString::from_str(projection.start_stop_title));
+        controls.setup_view.setHidden(!projection.setup_visible);
         controls
-            .no_time_limit_button
-            .setEnabled(projection.inputs_enabled);
-        controls
-            .mode_system_button
-            .setEnabled(projection.inputs_enabled);
-        controls
-            .mode_display_button
-            .setEnabled(projection.inputs_enabled);
-        controls
-            .duration_field
-            .setEnabled(projection.duration_enabled);
-        controls.unit_popup.setEnabled(projection.duration_enabled);
-        controls.mode_lid_button.setEnabled(projection.lid_enabled);
-        if let Some(countdown) = &projection.countdown_text {
+            .custom_row
+            .setHidden(!projection.custom_duration_visible);
+        if let Some(lid) = mode_segment(AwakeMode::LidClosed) {
             controls
-                .time_label
-                .setStringValue(&NSString::from_str(countdown));
-            controls.time_label.setHidden(false);
+                .mode_control
+                .setEnabled_forSegment(projection.lid_enabled, lid);
+        }
+        controls
+            .mode_hint_label
+            .setStringValue(&NSString::from_str(projection.mode_hint.unwrap_or("")));
+        controls
+            .mode_hint_label
+            .setHidden(projection.mode_hint.is_none());
+        if let Some(card) = &projection.status {
+            controls
+                .headline_label
+                .setStringValue(&NSString::from_str(&card.headline));
+            controls
+                .detail_label
+                .setStringValue(&NSString::from_str(&card.detail));
+            controls.status_view.setHidden(false);
         } else {
-            controls.time_label.setStringValue(&NSString::from_str(""));
-            controls.time_label.setHidden(true);
+            controls.status_view.setHidden(true);
         }
     }
 
-    /// Formats the countdown string if a finite session is active with a future end time.
-    pub fn format_countdown(&self, ends_at: Option<SystemTime>) -> Option<String> {
-        let ends_at = ends_at?;
-        let remaining = ends_at.duration_since(SystemTime::now()).ok()?;
-        if remaining.is_zero() {
-            return None;
+    /// Mode of the running session, derived from the held assertion and lid guard.
+    fn active_mode(state: &AppState) -> AwakeMode {
+        if state.lid.is_some() {
+            AwakeMode::LidClosed
+        } else if state.power.kind() == Some(AssertionKind::PreventDisplaySleep) {
+            AwakeMode::Display
+        } else {
+            AwakeMode::SystemOnly
         }
+    }
 
-        let compact = format_compact_duration(remaining);
+    /// Formats the remaining time of an active session ending at `ends_at`.
+    pub fn active_time(&self, ends_at: Option<SystemTime>) -> ActiveTime {
+        let Some(ends_at) = ends_at else {
+            return ActiveTime::Unlimited;
+        };
+        let Some(remaining) = ends_at
+            .duration_since(SystemTime::now())
+            .ok()
+            .filter(|remaining| !remaining.is_zero())
+        else {
+            return ActiveTime::Ending;
+        };
+        let Ok(elapsed_since_epoch) = ends_at.duration_since(SystemTime::UNIX_EPOCH) else {
+            return ActiveTime::Ending;
+        };
 
         let _mtm = MainThreadMarker::from(self);
         let formatter = NSDateFormatter::new();
         formatter.setTimeStyle(NSDateFormatterStyle::ShortStyle);
         formatter.setDateStyle(NSDateFormatterStyle::NoStyle);
-
-        let Ok(elapsed_since_epoch) = ends_at.duration_since(SystemTime::UNIX_EPOCH) else {
-            return None;
-        };
         let ns_date = NSDate::dateWithTimeIntervalSince1970(elapsed_since_epoch.as_secs_f64());
-        let time_str = formatter.stringFromDate(&ns_date).to_string();
 
-        Some(format!("Ends at {time_str} · {compact} left"))
+        ActiveTime::Remaining {
+            ends_at: formatter.stringFromDate(&ns_date).to_string(),
+            left: format_compact_duration(remaining),
+        }
+    }
+
+    /// Moves keyboard focus to the custom duration field when the popover is shown.
+    fn focus_custom_duration(&self) {
+        self.with_state(|state| {
+            if let Some(window) = state.controls.duration_field.window()
+                && !window.makeFirstResponder(Some(&state.controls.duration_field))
+            {
+                tracing::debug!("popover window refused focus for the custom duration field");
+            }
+        });
     }
 
     /// Displays an inline error and refreshes the popover layout.

@@ -61,14 +61,53 @@ fn active_projection_hides_setup_and_shows_status_card() {
             left: String::from("1h 59m"),
         },
     );
+    assert_eq!(
+        projection,
+        UiProjection {
+            start_stop_title: TITLE_STOP,
+            status_icon: ICON_ACTIVE,
+            setup_visible: false,
+            custom_duration_visible: false,
+            lid_enabled: false,
+            mode_hint: None,
+            status: Some(StatusCard {
+                headline: String::from("1h 59m left"),
+                detail: String::from("Ends at 18:30\nKeep the screen on"),
+            }),
+        },
+        "finite active projection"
+    );
+}
+
+#[test]
+fn status_card_text_covers_every_active_time() {
+    let card = |mode, time| active(mode, time).status;
+    assert_eq!(
+        card(AwakeMode::SystemOnly, ActiveTime::Unlimited),
+        Some(StatusCard {
+            headline: String::from("Awake until you stop"),
+            detail: String::from("No time limit\nLet the screen turn off"),
         }),
-        (true, false, None, active(None)),
-        (true, true, Some("Ends at 18:30 · 1h 59m left"), {
-            let mut p = active(None);
-            p.countdown_text = Some(String::from("Ends at 18:30 · 1h 59m left"));
-            p
+        "unlimited card"
+    );
+    assert_eq!(
+        card(AwakeMode::LidClosed, ActiveTime::Ending),
+        Some(StatusCard {
+            headline: String::from("Ending now"),
+            detail: String::from("Keep running with lid closed"),
         }),
-        (true, true, None, active(None)),
+        "ending card"
+    );
+}
+
+#[test]
+fn presets_round_trip_and_map_to_durations() {
+    for (index, preset) in DurationPreset::ALL.into_iter().enumerate() {
+        assert_eq!(preset.index(), index, "{preset:?} index");
+        assert_eq!(
+            DurationPreset::from_index(index),
+            Some(preset),
+            "{preset:?} round trip"
         );
     }
     assert_eq!(
