@@ -7,16 +7,15 @@ Tiny native macOS menu-bar utility for keeping the Mac awake.
 - Left-click menu-bar icon: open controls.
 - Right-click menu-bar icon: Quit.
 - Start/Stop native IOKit sleep assertions.
-- Duration: minutes, hours, days, or No time limit.
-- Finite sessions show remaining time and stop clock time in the popover ("Ends at <time> · <compact> left").
-- Three exclusive modes while active: Let the screen turn off (default), Keep the screen on, or Keep running with lid closed (finite timers only).
+- Duration presets: 30m, 1h, 2h (default), 4h, ∞ (no time limit), or Custom minutes/hours/days.
+- Three exclusive modes while active: Screen off (default), Screen on, or Lid closed (finite timers only).
 - No persisted active state after reboot/relaunch.
 - No Dock icon.
 - Full CLI control via `melaffeine` command-line tool (Unix domain socket IPC).
 
 ## Keep running with lid closed
 
-For finite timers, select the **Keep running with lid closed** option under **While active** before clicking **Start** so you can close the lid and put your MacBook in a bag while a job finishes. This option is disabled when **No time limit** is checked so the Mac cannot stay awake forever in a closed bag.
+For finite timers, select **Lid closed** under **While active** before clicking **Start** so you can close the lid and put your MacBook in a bag while a job finishes. This option is disabled when the **∞** (no time limit) preset is selected so the Mac cannot stay awake forever in a closed bag.
 
 - **One-time setup prompt:** The first time you start a lid-closed session by clicking **Start** in the popover, macOS asks for an administrator password once to install `/etc/sudoers.d/melaffeine`, which grants passwordless access strictly to `/usr/bin/pmset -a disablesleep 1` and `/usr/bin/pmset -a disablesleep 0`. Subsequent runs do not prompt. The CLI never triggers the password prompt (if not authorized yet, it prompts you to click Start in the app once).
 - **Crash watchdog:** While lid-closed mode is active, a detached watchdog process monitors Melaffeine via a pipe; on process termination or crash, the watchdog instantly restores normal sleep via pipe EOF (`read _`).

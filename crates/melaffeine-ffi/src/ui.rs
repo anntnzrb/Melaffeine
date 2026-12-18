@@ -1,63 +1,36 @@
-//! UI projection model, layout constants, and programmatic `AppKit` view hierarchy.
+//! Popover layout constants, copy, and the programmatic `AppKit` view hierarchy.
+//!
+//! Controls are arranged with `NSStackView` and Auto Layout so they keep their
+//! intrinsic heights on every macOS release; only widths are pinned.
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBezelStyle, NSButton, NSColor, NSControlStateValueOff,
-    NSControlStateValueOn, NSPopUpButton, NSTextField, NSView,
+    NSBezelStyle, NSButton, NSColor, NSControlSize, NSFont, NSFontWeightSemibold,
+    NSLayoutAttribute, NSPopUpButton, NSSegmentDistribution, NSSegmentSwitchTracking,
+    NSSegmentedControl, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
 };
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSArray, NSSize, NSString};
+use objc2_foundation::{NSArray, NSEdgeInsets, NSInteger, NSSize, NSString};
 
-use melaffeine_core::presentation::{AwakeMode, TITLE_START};
-/// UI dimensions and geometry constants.
-pub const MENU_WIDTH: f64 = 260.0;
+use melaffeine_core::presentation::{AwakeMode, DurationPreset, TITLE_NO_TIME_LIMIT, TITLE_START};
+
+/// Popover content width in points.
+pub const MENU_WIDTH: f64 = 300.0;
 /// Outer content padding in points.
 pub const PADDING_OUTER: f64 = 16.0;
 /// Width available to controls after outer padding, in points.
 pub const CONTENT_WIDTH: f64 = PADDING_OUTER.mul_add(-2.0, MENU_WIDTH);
-/// Gap between control sections in points.
-pub const SPACING_SECTION: f64 = 14.0;
-/// Gap from section heading to its first row in points.
-pub const SPACING_HEADER_TO_ROW: f64 = 4.0;
-/// Gap between controls within a section, in points.
-pub const SPACING_INSIDE_SECTION: f64 = 6.0;
-
-/// Minimum single-line label height in points.
-pub const LABEL_HEIGHT: f64 = 16.0;
-/// Duration row height in points.
-pub const ROW_DURATION_HEIGHT: f64 = 32.0;
-/// Duration text field height in points.
-pub const DURATION_FIELD_HEIGHT: f64 = 28.0;
-/// Unit popup height in points.
-pub const POPUP_HEIGHT: f64 = 32.0;
-/// Duration text field width in points.
+/// Gap between popover sections in points.
+pub const SPACING_SECTION: f64 = 16.0;
+/// Gap between rows inside a section in points.
+pub const SPACING_ROW: f64 = 8.0;
+/// Gap between the Start/Stop button and the message label in points.
+pub const SPACING_FOOTER: f64 = 10.0;
+/// Custom duration text field width in points.
 pub const DURATION_FIELD_WIDTH: f64 = 72.0;
-/// Gap from duration field to unit popup in points.
-pub const SPACING_DURATION_POPUP: f64 = 8.0;
+/// Status card headline font size in points.
+pub const HEADLINE_FONT_SIZE: f64 = 22.0;
 
-/// Checkbox and radio row height in points.
-pub const CHECKBOX_HEIGHT: f64 = 20.0;
-/// Start/Stop button height in points.
-pub const BUTTON_HEIGHT: f64 = 30.0;
-
-/// Fixed height from the top of the popover through the bottom of the Start/Stop button.
-pub const TOP_SECTION_HEIGHT: f64 = PADDING_OUTER
-    + LABEL_HEIGHT
-    + SPACING_HEADER_TO_ROW
-    + ROW_DURATION_HEIGHT
-    + SPACING_INSIDE_SECTION
-    + CHECKBOX_HEIGHT
-    + SPACING_SECTION
-    + LABEL_HEIGHT
-    + SPACING_HEADER_TO_ROW
-    + CHECKBOX_HEIGHT
-    + SPACING_INSIDE_SECTION
-    + CHECKBOX_HEIGHT
-    + SPACING_INSIDE_SECTION
-    + CHECKBOX_HEIGHT
-    + SPACING_SECTION
-    + BUTTON_HEIGHT;
 /// Countdown refresh interval in seconds.
 pub const COUNTDOWN_UPDATE_INTERVAL: f64 = 60.0;
 /// Countdown timer scheduling tolerance in seconds.
@@ -69,19 +42,11 @@ pub const THERMAL_CHECK_INTERVAL: f64 = 30.0;
 pub const TITLE_QUIT: &str = "Quit";
 /// Duration section heading.
 pub const TITLE_SECTION_DURATION: &str = "Keep awake for";
-/// Indefinite-session checkbox title.
-pub const TITLE_NO_TIME_LIMIT: &str = "No time limit";
 /// Awake-mode section heading.
 pub const TITLE_SECTION_MODE: &str = "While active";
-/// System-only awake-mode title.
-pub const TITLE_MODE_SYSTEM: &str = "Let the screen turn off";
-/// Display-awake mode title.
-pub const TITLE_MODE_DISPLAY: &str = "Keep the screen on";
-/// Lid-closed awake-mode title.
-pub const TITLE_MODE_LID: &str = "Keep running with lid closed";
 /// Placeholder for an empty duration input.
 pub const DURATION_PLACEHOLDER: &str = "Duration";
-/// Initial duration input; interpreted using the selected unit.
+/// Initial custom duration input; interpreted using the selected unit.
 pub const DEFAULT_DURATION_TEXT: &str = "2";
 /// Minutes unit menu title.
 pub const UNIT_MINUTES_TITLE: &str = "Minutes";
@@ -94,7 +59,7 @@ pub const ERROR_DURATION_INVALID: &str = "Enter a whole number from 1 to 365 day
 /// Notice retained after thermal protection stops lid mode.
 pub const NOTICE_THERMAL_CUTOFF: &str = "Mac is too hot — lid-closed mode turned off.";
 
-/// Selected unit index in the unit popup button.
+/// Minutes entry index in the unit popup.
 pub const UNIT_MINUTES_INDEX: isize = 0;
 /// Hours entry index in the unit popup.
 pub const UNIT_HOURS_INDEX: isize = 1;
@@ -104,130 +69,165 @@ pub const UNIT_DAYS_INDEX: isize = 2;
 /// Container owning all `AppKit` UI controls created for the popover content view.
 #[derive(Debug)]
 pub struct PopoverControls {
-    /// Root view containing all controls.
+    /// Root view hosted by the popover; sized to the content stack's fitting height.
     pub view: Retained<NSView>,
-    /// "No time limit" checkbox.
-    pub no_time_limit_button: Retained<NSButton>,
-    /// Numeric duration input text field.
+    /// Content stack containing every section, pinned to the top of [`Self::view`].
+    pub content: Retained<NSStackView>,
+    /// Idle-only setup section: duration presets and awake modes.
+    pub setup_view: Retained<NSStackView>,
+    /// Duration preset segments (30m, 1h, 2h, 4h, ∞, Custom).
+    pub preset_control: Retained<NSSegmentedControl>,
+    /// Custom duration row, visible only for the Custom preset.
+    pub custom_row: Retained<NSStackView>,
+    /// Numeric custom duration input text field.
     pub duration_field: Retained<NSTextField>,
-    /// Duration unit popup button (Minutes / Hours / Days).
+    /// Custom duration unit popup button (Minutes / Hours / Days).
     pub unit_popup: Retained<NSPopUpButton>,
-    /// "Let the screen turn off" radio button.
-    pub mode_system_button: Retained<NSButton>,
-    /// "Keep the screen on" radio button.
-    pub mode_display_button: Retained<NSButton>,
-    /// "Keep running with lid closed" radio button.
-    pub mode_lid_button: Retained<NSButton>,
-    /// Countdown remaining time label.
-    pub time_label: Retained<NSTextField>,
+    /// Awake mode segments (Screen off, Screen on, Lid closed).
+    pub mode_control: Retained<NSSegmentedControl>,
+    /// Hint shown under the mode segments when lid-closed mode is unavailable.
+    pub mode_hint_label: Retained<NSTextField>,
+    /// Active-session status card.
+    pub status_view: Retained<NSStackView>,
+    /// Status card headline, such as remaining time.
+    pub headline_label: Retained<NSTextField>,
+    /// Status card detail lines: end time and mode.
+    pub detail_label: Retained<NSTextField>,
     /// Primary Start / Stop action button.
     pub start_stop_button: Retained<NSButton>,
-    /// Error message label.
+    /// Error or notice message label.
     pub error_label: Retained<NSTextField>,
 }
 
 impl PopoverControls {
-    /// Returns the currently selected awake mode among the three radio buttons.
+    /// Returns the selected duration preset.
+    #[must_use]
+    pub fn preset(&self) -> DurationPreset {
+        segment_index(&self.preset_control)
+            .and_then(DurationPreset::from_index)
+            .unwrap_or_default()
+    }
+
+    /// Selects `preset` in the preset segments.
+    pub fn set_preset(&self, preset: DurationPreset) {
+        select_segment(&self.preset_control, preset.index());
+    }
+
+    /// Returns the selected awake mode.
     #[must_use]
     pub fn awake_mode(&self) -> AwakeMode {
-        if self.mode_lid_button.state() == NSControlStateValueOn {
-            AwakeMode::LidClosed
-        } else if self.mode_display_button.state() == NSControlStateValueOn {
-            AwakeMode::Display
-        } else {
-            AwakeMode::SystemOnly
-        }
+        segment_index(&self.mode_control)
+            .and_then(AwakeMode::from_index)
+            .unwrap_or_default()
     }
 
-    /// Explicitly updates the states of all three radio buttons to match `mode`.
+    /// Selects `mode` in the awake-mode segments.
     pub fn set_awake_mode(&self, mode: AwakeMode) {
-        self.mode_system_button
-            .setState(if mode == AwakeMode::SystemOnly {
-                NSControlStateValueOn
-            } else {
-                NSControlStateValueOff
-            });
-        self.mode_display_button
-            .setState(if mode == AwakeMode::Display {
-                NSControlStateValueOn
-            } else {
-                NSControlStateValueOff
-            });
-        self.mode_lid_button
-            .setState(if mode == AwakeMode::LidClosed {
-                NSControlStateValueOn
-            } else {
-                NSControlStateValueOff
-            });
+        select_segment(&self.mode_control, mode.index());
     }
 
-    /// Positions visible footer labels under the Start/Stop button and resizes the content view.
-    ///
-    /// Returns the resulting content height in points.
+    /// Whether the lid-closed segment can be selected.
     #[must_use]
-    pub fn layout_footer(&self) -> f64 {
-        self.relayout_footer();
-        self.view.frame().size.height
+    pub fn lid_enabled(&self) -> bool {
+        mode_segment(AwakeMode::LidClosed)
+            .is_some_and(|index| self.mode_control.isEnabledForSegment(index))
     }
 
-    fn relayout_footer(&self) {
-        let labels = [&self.time_label, &self.error_label];
-        let mut placements: [Option<(&NSTextField, f64, f64)>; 2] = [None, None];
-        let mut cursor = TOP_SECTION_HEIGHT;
+    /// Lays out the visible controls, sizes the root view to fit, and returns its height.
+    #[must_use]
+    pub fn fitted_height(&self) -> f64 {
+        // Measure the content stack, not the root: a window pins its content view's
+        // size, so the root's fitting size would echo the current window size.
+        let height = self.content.fittingSize().height;
+        self.view.setFrameSize(NSSize::new(MENU_WIDTH, height));
+        self.view.layoutSubtreeIfNeeded();
+        height
+    }
+}
 
-        for (slot, label) in placements.iter_mut().zip(labels) {
-            if !label.isHidden() {
-                cursor += SPACING_INSIDE_SECTION;
-                let fitted = label.sizeThatFits(NSSize::new(CONTENT_WIDTH, f64::MAX));
-                let h = fitted.height.max(LABEL_HEIGHT);
-                *slot = Some((label, cursor, h));
-                cursor += h;
-            }
-        }
+/// Segment index of `mode` in the awake-mode control.
+#[must_use]
+pub fn mode_segment(mode: AwakeMode) -> Option<NSInteger> {
+    segment(mode.index())
+}
 
-        let total_height = cursor + PADDING_OUTER;
-        self.view
-            .setFrameSize(NSSize::new(MENU_WIDTH, total_height));
+fn segment(index: usize) -> Option<NSInteger> {
+    NSInteger::try_from(index).ok()
+}
 
-        for (label, top, h) in placements.into_iter().flatten() {
-            let y = total_height - top - h;
-            label.setFrame(CGRect::new(
-                CGPoint::new(PADDING_OUTER, y),
-                CGSize::new(CONTENT_WIDTH, h),
-            ));
+fn segment_index(control: &NSSegmentedControl) -> Option<usize> {
+    usize::try_from(control.selectedSegment()).ok()
+}
+
+fn select_segment(control: &NSSegmentedControl, index: usize) {
+    if let Some(index) = segment(index) {
+        control.setSelectedSegment(index);
+    }
+}
+
+fn pin_width(view: &NSView, width: f64) {
+    view.widthAnchor()
+        .constraintEqualToConstant(width)
+        .setActive(true);
+}
+
+fn stack(
+    mtm: MainThreadMarker,
+    orientation: NSUserInterfaceLayoutOrientation,
+    spacing: f64,
+    views: &[&NSView],
+) -> Retained<NSStackView> {
+    let stack = NSStackView::new(mtm);
+    stack.setOrientation(orientation);
+    stack.setAlignment(
+        if orientation == NSUserInterfaceLayoutOrientation::Vertical {
+            NSLayoutAttribute::Leading
+        } else {
+            NSLayoutAttribute::CenterY
+        },
+    );
+    stack.setSpacing(spacing);
+    for view in views {
+        stack.addArrangedSubview(view);
+    }
+    stack
+}
+
+fn heading(mtm: MainThreadMarker, title: &str) -> Retained<NSTextField> {
+    let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
+    label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    label
+}
+
+fn wrapping_label(mtm: MainThreadMarker, color: &NSColor) -> Retained<NSTextField> {
+    let label = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+    label.setTextColor(Some(color));
+    label.setPreferredMaxLayoutWidth(CONTENT_WIDTH);
+    label.setSelectable(false);
+    label.setHidden(true);
+    pin_width(&label, CONTENT_WIDTH);
+    label
+}
+
+fn segmented_control<'a>(
+    mtm: MainThreadMarker,
+    segments: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
+) -> Retained<NSSegmentedControl> {
         }
     }
 }
 fn build_duration_row(
     mtm: MainThreadMarker,
-    x: f64,
-    width: f64,
-    top: f64,
-    total_height: f64,
-) -> (Retained<NSTextField>, Retained<NSPopUpButton>) {
+) -> (
+    Retained<NSStackView>,
+    Retained<NSTextField>,
+    Retained<NSPopUpButton>,
+) {
     let duration_field =
         NSTextField::textFieldWithString(&NSString::from_str(DEFAULT_DURATION_TEXT), mtm);
     duration_field.setPlaceholderString(Some(&NSString::from_str(DURATION_PLACEHOLDER)));
-    let field_h = DURATION_FIELD_HEIGHT;
-    let field_top = top + (ROW_DURATION_HEIGHT - DURATION_FIELD_HEIGHT) / 2.0;
-    let field_y = total_height - field_top - field_h;
-    duration_field.setFrame(CGRect::new(
-        CGPoint::new(x, field_y),
-        CGSize::new(DURATION_FIELD_WIDTH, field_h),
-    ));
-    duration_field.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+    pin_width(&duration_field, DURATION_FIELD_WIDTH);
 
-    let popup_x = x + DURATION_FIELD_WIDTH + SPACING_DURATION_POPUP;
-    let popup_w = width - DURATION_FIELD_WIDTH - SPACING_DURATION_POPUP;
-    let popup_h = POPUP_HEIGHT;
-    let popup_top = top;
-    let popup_y = total_height - popup_top - popup_h;
-    let unit_popup_frame = CGRect::new(
-        CGPoint::new(popup_x, popup_y),
-        CGSize::new(popup_w, popup_h),
-    );
-    let unit_popup = NSPopUpButton::initWithFrame_pullsDown(mtm.alloc(), unit_popup_frame, false);
-    let unit_titles = NSArray::from_retained_slice(&[
         NSString::from_str(UNIT_MINUTES_TITLE),
         NSString::from_str(UNIT_HOURS_TITLE),
         NSString::from_str(UNIT_DAYS_TITLE),
@@ -271,156 +271,150 @@ fn build_mode_radios(
         )
     };
     mode_display_button.setState(NSControlStateValueOff);
+    button.setControlSize(if objc2::available!(macos = 26.0) {
+        NSControlSize::ExtraLarge
+    } else {
+        NSControlSize::Large
+    });
+    pin_width(&button, CONTENT_WIDTH);
+    button
+}
 
+fn build_status_view(
+    mtm: MainThreadMarker,
+) -> (
+    Retained<NSStackView>,
+    Retained<NSTextField>,
+    Retained<NSTextField>,
+) {
+    let headline_label = wrapping_label(mtm, &NSColor::labelColor());
     #[expect(
         unsafe_code,
-        reason = "AppKit control construction accepts optional target/action pointers"
+        reason = "AppKit exports font weights as immutable foreign statics"
     )]
-    // SAFETY: radioButtonWithTitle_target_action is called on the main thread. Both target and action are None, so no callback ABI is required.
-    let mode_lid_button = unsafe {
-        NSButton::radioButtonWithTitle_target_action(
-            &NSString::from_str(TITLE_MODE_LID),
-            None,
-            None,
-            mtm,
-        )
-    };
-    mode_lid_button.setState(NSControlStateValueOff);
+    // SAFETY: NSFontWeightSemibold is an immutable AppKit constant read on the main thread.
+    let weight = unsafe { NSFontWeightSemibold };
+    headline_label.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+        HEADLINE_FONT_SIZE,
+        weight,
+    )));
+    headline_label.setHidden(false);
+    let detail_label = wrapping_label(mtm, &NSColor::secondaryLabelColor());
+    detail_label.setHidden(false);
+    let status_view = stack(
+        mtm,
+        NSUserInterfaceLayoutOrientation::Vertical,
+        2.0,
+        &[&headline_label, &detail_label],
+    );
+    status_view.setHidden(true);
+    (status_view, headline_label, detail_label)
+}
 
-    (mode_system_button, mode_display_button, mode_lid_button)
+/// Hosts `content` in a plain root view, padded and pinned to the top-leading corner.
+fn host_content(mtm: MainThreadMarker, content: &NSStackView) -> Retained<NSView> {
+    content.setEdgeInsets(NSEdgeInsets {
+        top: PADDING_OUTER,
+        left: PADDING_OUTER,
+        bottom: PADDING_OUTER,
+        right: PADDING_OUTER,
+    });
+    let view = NSView::new(mtm);
+    view.addSubview(content);
+    content.setTranslatesAutoresizingMaskIntoConstraints(false);
+    // Pin only the top edge so extra height never stretches the stack's spacing.
+    content
+        .topAnchor()
+        .constraintEqualToAnchor(&view.topAnchor())
+        .setActive(true);
+    content
+        .leadingAnchor()
+        .constraintEqualToAnchor(&view.leadingAnchor())
+        .setActive(true);
+    view
 }
 
 /// Builds the popover content view hierarchy and initializes all controls.
 #[must_use]
 pub fn build_content_view(mtm: MainThreadMarker) -> PopoverControls {
-    let view_frame = CGRect::new(
-        CGPoint::new(0.0, 0.0),
-        CGSize::new(MENU_WIDTH, TOP_SECTION_HEIGHT),
+    let vertical = NSUserInterfaceLayoutOrientation::Vertical;
+
+    let preset_control = segmented_control(
+        mtm,
+        DurationPreset::ALL.iter().map(|preset| {
+            let tool_tip = if *preset == DurationPreset::Unlimited {
+                TITLE_NO_TIME_LIMIT
+            } else {
+                ""
+            };
+            (preset.label(), tool_tip)
+        }),
     );
-    let view = NSView::initWithFrame(mtm.alloc(), view_frame);
+    let (custom_row, duration_field, unit_popup) = build_custom_row(mtm);
+    let duration_header = heading(mtm, TITLE_SECTION_DURATION);
+    let duration_section = stack(
+        mtm,
+        vertical,
+        SPACING_ROW,
+        &[&duration_header, &preset_control, &custom_row],
+    );
 
-    let x = PADDING_OUTER;
-    let width = CONTENT_WIDTH;
-    let mut cursor = PADDING_OUTER;
+    let mode_control = segmented_control(
+        mtm,
+        AwakeMode::ALL
+            .iter()
+            .map(|mode| (mode.label(), mode.description())),
+    );
+    let mode_hint_label = wrapping_label(mtm, &NSColor::secondaryLabelColor());
+    mode_hint_label.setFont(Some(&NSFont::systemFontOfSize(
+        NSFont::smallSystemFontSize(),
+    )));
+    let mode_header = heading(mtm, TITLE_SECTION_MODE);
+    let mode_section = stack(
+        mtm,
+        vertical,
+        SPACING_ROW,
+        &[&mode_header, &mode_control, &mode_hint_label],
+    );
 
-    // 1. "Keep awake for" section header
-    let duration_header =
-        NSTextField::labelWithString(&NSString::from_str(TITLE_SECTION_DURATION), mtm);
-    duration_header.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    let duration_header_top = cursor;
-    cursor += LABEL_HEIGHT + SPACING_HEADER_TO_ROW;
+    let setup_view = stack(
+        mtm,
+        vertical,
+        SPACING_SECTION,
+        &[&duration_section, &mode_section],
+    );
+    let (status_view, headline_label, detail_label) = build_status_view(mtm);
+    let start_stop_button = build_start_stop_button(mtm);
+    let error_label = wrapping_label(mtm, &NSColor::systemRedColor());
 
-    // 2. Duration row: duration field + unit popup
-    let duration_row_top = cursor;
-    cursor += ROW_DURATION_HEIGHT + SPACING_INSIDE_SECTION;
-    let (duration_field, unit_popup) =
-        build_duration_row(mtm, x, width, duration_row_top, TOP_SECTION_HEIGHT);
-    view.addSubview(&duration_field);
-    view.addSubview(&unit_popup);
-
-    let no_time_limit_button = build_no_time_limit_button(mtm);
-    let no_time_limit_top = cursor;
-    cursor += CHECKBOX_HEIGHT + SPACING_SECTION;
-
-    // 4. "While active" section header
-    let mode_header = NSTextField::labelWithString(&NSString::from_str(TITLE_SECTION_MODE), mtm);
-    mode_header.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    let mode_header_top = cursor;
-    cursor += LABEL_HEIGHT + SPACING_HEADER_TO_ROW;
-
-    // 5-7. Awake mode radios
-    let (mode_system_button, mode_display_button, mode_lid_button) = build_mode_radios(mtm);
-    let mode_system_top = cursor;
-    cursor += CHECKBOX_HEIGHT + SPACING_INSIDE_SECTION;
-    let mode_display_top = cursor;
-    cursor += CHECKBOX_HEIGHT + SPACING_INSIDE_SECTION;
-    let mode_lid_top = cursor;
-    cursor += CHECKBOX_HEIGHT + SPACING_SECTION;
-
-    #[expect(
-        unsafe_code,
-        reason = "AppKit control construction accepts optional target/action pointers"
-    )]
-    // 8. Start / Stop button
-    // SAFETY: buttonWithTitle_target_action is called on the main thread. Both target and action are None, so no callback ABI is required.
-    let start_stop_button = unsafe {
-        NSButton::buttonWithTitle_target_action(&NSString::from_str(TITLE_START), None, None, mtm)
-    };
-    start_stop_button.setBezelStyle(NSBezelStyle::Push);
-    let start_stop_top = cursor;
-    let (time_label, error_label) = build_footer_labels(mtm, &view);
-
-    let place = |v: &NSView, top: f64, h: f64| {
-        let y = TOP_SECTION_HEIGHT - top - h;
-        v.setFrame(CGRect::new(CGPoint::new(x, y), CGSize::new(width, h)));
-        v.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
-        view.addSubview(v);
-    };
-
-    place(&duration_header, duration_header_top, LABEL_HEIGHT);
-    place(&no_time_limit_button, no_time_limit_top, CHECKBOX_HEIGHT);
-    place(&mode_header, mode_header_top, LABEL_HEIGHT);
-    place(&mode_system_button, mode_system_top, CHECKBOX_HEIGHT);
-    place(&mode_display_button, mode_display_top, CHECKBOX_HEIGHT);
-    place(&mode_lid_button, mode_lid_top, CHECKBOX_HEIGHT);
-    place(&start_stop_button, start_stop_top, BUTTON_HEIGHT);
+    let content = stack(
+        mtm,
+        vertical,
+        SPACING_SECTION,
+        &[&setup_view, &status_view, &start_stop_button, &error_label],
+    );
+    content.setCustomSpacing_afterView(SPACING_FOOTER, &start_stop_button);
+    let view = host_content(mtm, &content);
 
     let controls = PopoverControls {
         view,
-        no_time_limit_button,
+        content,
+        setup_view,
+        preset_control,
+        custom_row,
         duration_field,
         unit_popup,
-        mode_system_button,
-        mode_display_button,
-        mode_lid_button,
-        time_label,
+        mode_control,
+        mode_hint_label,
+        status_view,
+        headline_label,
+        detail_label,
         start_stop_button,
         error_label,
     };
-    controls.relayout_footer();
+    controls.set_preset(DurationPreset::default());
+    controls.set_awake_mode(AwakeMode::default());
+    controls.custom_row.setHidden(true);
+    let _height = controls.fitted_height();
     controls
-}
-
-fn build_footer_labels(
-    mtm: MainThreadMarker,
-    view: &NSView,
-) -> (Retained<NSTextField>, Retained<NSTextField>) {
-    // 9. Countdown / Status label
-    let time_label = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
-    time_label.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    time_label.setPreferredMaxLayoutWidth(CONTENT_WIDTH);
-    time_label.setSelectable(false);
-    time_label.setHidden(true);
-    time_label.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
-    view.addSubview(&time_label);
-
-    // 10. Error label
-    let error_label = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
-    error_label.setTextColor(Some(&NSColor::systemRedColor()));
-    error_label.setPreferredMaxLayoutWidth(CONTENT_WIDTH);
-    error_label.setSelectable(false);
-    error_label.setHidden(true);
-    error_label.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
-    view.addSubview(&error_label);
-
-    (time_label, error_label)
-}
-
-fn build_no_time_limit_button(mtm: MainThreadMarker) -> Retained<NSButton> {
-    #[expect(
-        unsafe_code,
-        reason = "AppKit control construction accepts optional target/action pointers"
-    )]
-    // 3. "No time limit" checkbox
-    // SAFETY: checkboxWithTitle_target_action is called on the main thread. Both target and action are None, so no callback ABI is required.
-    let no_time_limit_button = unsafe {
-        NSButton::checkboxWithTitle_target_action(
-            &NSString::from_str(TITLE_NO_TIME_LIMIT),
-            None,
-            None,
-            mtm,
-        )
-    };
-    no_time_limit_button.setState(NSControlStateValueOff);
-    no_time_limit_button
 }

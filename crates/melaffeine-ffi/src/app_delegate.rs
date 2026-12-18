@@ -10,7 +10,7 @@ use crate::ipc_server::IpcServer;
 use crate::ui::{
     COUNTDOWN_TIMER_TOLERANCE, COUNTDOWN_UPDATE_INTERVAL, ERROR_DURATION_INVALID, MENU_WIDTH,
     NOTICE_THERMAL_CUTOFF, PopoverControls, THERMAL_CHECK_INTERVAL, TITLE_QUIT, UNIT_DAYS_INDEX,
-    UNIT_MINUTES_INDEX, build_content_view,
+    UNIT_MINUTES_INDEX, build_content_view, mode_segment,
 };
 use block2::RcBlock;
 use melaffeine_core::duration::{
@@ -19,16 +19,18 @@ use melaffeine_core::duration::{
 use melaffeine_core::ipc::{IpcCommand, IpcResponse, SessionStatus};
 use melaffeine_core::power::{AssertionKind, PowerController, PowerError};
 use melaffeine_core::presentation::{
-    AwakeMode, SessionActivity, TimeLimit, UiProjection, compute_ui_projection,
+    ActiveTime, AwakeMode, DurationPreset, SessionView, TimeLimit, UiProjection,
+    compute_ui_projection,
 };
 use objc2::encode::RefEncode;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationDelegate, NSButton, NSControlStateValueOn, NSEvent, NSEventMask,
-    NSEventType, NSImage, NSMenu, NSMenuItem, NSPopover, NSPopoverBehavior, NSPopoverDelegate,
-    NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSViewController,
+    NSApplication, NSApplicationDelegate, NSButton, NSControl, NSEvent, NSEventMask, NSEventType,
+    NSImage, NSMenu, NSMenuItem, NSPopover, NSPopoverBehavior, NSPopoverDelegate,
+    NSSegmentedControl, NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
+    NSViewController,
 };
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDateFormatterStyle, NSNotification, NSObject, NSObjectProtocol,
@@ -198,23 +200,28 @@ define_class!(
             self.toggle_popover_relative_to(sender);
         }
 
-        /// Handles awake mode radio button selection changes.
+        /// Handles awake mode segment selection changes.
         #[unsafe(method(awakeModeChanged:))]
-        fn awake_mode_changed(&self, _sender: &NSButton) {
+        fn awake_mode_changed(&self, _sender: &NSSegmentedControl) {
             self.clear_error();
         }
 
-        /// Handles changes to the "No time limit" checkbox.
-        #[unsafe(method(noTimeLimitChanged:))]
-        fn no_time_limit_changed(&self, _sender: &NSButton) {
-            self.with_state(|state| {
-                if state.controls.no_time_limit_button.state() == NSControlStateValueOn
+        /// Handles duration preset selection changes.
+        #[unsafe(method(presetChanged:))]
+        fn preset_changed(&self, _sender: &NSSegmentedControl) {
+            let custom = self.with_state(|state| {
+                let preset = state.controls.preset();
+                if preset.time_limit() == TimeLimit::Unlimited
                     && state.controls.awake_mode() == AwakeMode::LidClosed
                 {
                     state.controls.set_awake_mode(AwakeMode::SystemOnly);
                 }
+                preset == DurationPreset::Custom
             });
             self.clear_error();
+            if custom == Some(true) {
+                self.focus_custom_duration();
+            }
         }
 
         /// Handles clicks on the primary Start / Stop button.
@@ -287,17 +294,11 @@ impl AppDelegate {
         popover.setBehavior(NSPopoverBehavior::Transient);
         popover.setDelegate(Some(ProtocolObject::from_ref(self)));
         let controls = build_content_view(mtm);
-        let height = controls.layout_footer();
+        let height = controls.fitted_height();
         popover.setContentSize(NSSize::new(MENU_WIDTH, height));
 
-        Self::connect_button(
-            &controls.no_time_limit_button,
-            self,
-            sel!(noTimeLimitChanged:),
-        );
-        Self::connect_button(&controls.mode_system_button, self, sel!(awakeModeChanged:));
-        Self::connect_button(&controls.mode_display_button, self, sel!(awakeModeChanged:));
-        Self::connect_button(&controls.mode_lid_button, self, sel!(awakeModeChanged:));
+        Self::connect_button(&controls.preset_control, self, sel!(presetChanged:));
+        Self::connect_button(&controls.mode_control, self, sel!(awakeModeChanged:));
         Self::connect_button(&controls.start_stop_button, self, sel!(startStopClicked:));
         let view_controller = NSViewController::new(mtm);
         view_controller.setView(&controls.view);
@@ -347,7 +348,7 @@ impl AppDelegate {
         self.update_ui();
     }
 
-    fn connect_button(button: &NSButton, target: &Self, action: objc2::runtime::Sel) {
+    fn connect_button(button: &NSControl, target: &Self, action: objc2::runtime::Sel) {
         #[expect(
             unsafe_code,
             reason = "AppKit target pointers must remain valid for action dispatch"
@@ -521,17 +522,18 @@ impl AppDelegate {
                         return Ok((true, None, AwakeMode::SystemOnly));
                     }
 
-                    let no_time_limit =
-                        state.controls.no_time_limit_button.state() == NSControlStateValueOn;
+                    let preset = state.controls.preset();
                     let mode = state.controls.awake_mode();
 
-                    if no_time_limit {
+                    if preset.time_limit() == TimeLimit::Unlimited {
                         let effective_mode = if mode == AwakeMode::LidClosed {
                             AwakeMode::SystemOnly
                         } else {
                             mode
                         };
                         Ok((false, None, effective_mode))
+                    } else if let Some(duration) = preset.fixed_duration() {
+                        Ok((false, Some(duration), mode))
                     } else {
                         let input = state.controls.duration_field.stringValue().to_string();
                         let unit = match state.controls.unit_popup.indexOfSelectedItem() {

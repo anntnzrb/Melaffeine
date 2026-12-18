@@ -7,20 +7,23 @@ use std::time::{Duration, Instant, SystemTime};
 
 use melaffeine_core::ipc::{IpcCommand, IpcResponse, SessionStatus};
 use melaffeine_core::power::AssertionKind;
-use melaffeine_core::presentation::{AwakeMode, TITLE_START, TITLE_STOP};
+use melaffeine_core::presentation::{
+    ActiveTime, AwakeMode, DurationPreset, HINT_LID_NEEDS_LIMIT, TITLE_NO_TIME_LIMIT, TITLE_START,
+    TITLE_STOP,
+};
 use melaffeine_ffi::app_delegate::{AppDelegate, Interaction, SessionChange};
 use melaffeine_ffi::environment::{AppEnvironment, ThermalSource};
 use melaffeine_ffi::ui::{
-    DEFAULT_DURATION_TEXT, ERROR_DURATION_INVALID, TITLE_MODE_DISPLAY, TITLE_MODE_LID,
-    TITLE_MODE_SYSTEM, TITLE_NO_TIME_LIMIT, TITLE_SECTION_DURATION, TITLE_SECTION_MODE,
-    UNIT_DAYS_INDEX, UNIT_HOURS_INDEX, UNIT_MINUTES_INDEX, build_content_view,
+    CONTENT_WIDTH, DEFAULT_DURATION_TEXT, ERROR_DURATION_INVALID, PopoverControls,
+    TITLE_SECTION_DURATION, TITLE_SECTION_MODE, UNIT_DAYS_INDEX, UNIT_HOURS_INDEX,
+    UNIT_MINUTES_INDEX, build_content_view,
 };
 use melaffeine_ffi::ui::{MENU_WIDTH, PADDING_OUTER};
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn,
-    NSEventMask, NSEventTrackingRunLoopMode, NSStatusBarButton, NSStatusItem, NSWindow,
+    NSApplication, NSApplicationActivationPolicy, NSEventMask, NSEventTrackingRunLoopMode,
+    NSSegmentedControl, NSStatusBarButton, NSStatusItem, NSView, NSWindow,
 };
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSDate, NSNotification, NSRunLoop, NSString};
@@ -268,6 +271,7 @@ fn run_harness() -> Option<()> {
     check_invalid_duration(&harness);
     check_unit_selection(&harness);
     check_unit_selection_deadlines(&harness)?;
+    check_fixed_preset_deadlines(&harness)?;
     check_no_time_limit_display_mode(&harness)?;
     check_failed_quit(&harness, &files)?;
     check_busy_state(&harness)?;
@@ -291,12 +295,41 @@ fn run_harness() -> Option<()> {
     Some(())
 }
 
-fn assert_frame(frame: CGRect, expected: (f64, f64, f64, f64), label: &str) {
-    let (x, y, width, height) = expected;
-    assert_eq!(frame.origin.x, x, "{label} frame x coordinate");
-    assert_eq!(frame.origin.y, y, "{label} frame y coordinate");
-    assert_eq!(frame.size.width, width, "{label} frame width");
-    assert_eq!(frame.size.height, height, "{label} frame height");
+/// Segment index of the lid-closed mode.
+const LID_SEGMENT: isize = 2;
+
+fn segment_of(index: usize) -> isize {
+    isize::try_from(index).unwrap_or(-1)
+}
+
+fn select_preset(harness: &Harness, preset: DurationPreset) {
+    harness
+        .preset_control
+        .setSelectedSegment(segment_of(preset.index()));
+    assert_eq!(
+        harness.preset_control.selectedSegment(),
+        segment_of(preset.index()),
+        "preset {preset:?} must be selectable"
+    );
+}
+
+fn select_custom_duration(harness: &Harness, input: &str, unit_index: isize) {
+    select_preset(harness, DurationPreset::Custom);
+    harness
+        .duration_field
+        .setStringValue(&NSString::from_str(input));
+    harness.unit_popup.selectItemAtIndex(unit_index);
+}
+
+fn send_preset_changed(harness: &Harness) {
+    #[expect(
+        unsafe_code,
+        reason = "Exercise the registered presetChanged: Objective-C callback through its selector ABI"
+    )]
+    // SAFETY: The retained delegate implements the registered selector with a single object sender argument; receiver and sender remain live on the main thread.
+    unsafe {
+        let _: () = msg_send![&*harness.delegate, presetChanged: &*harness.preset_control];
+    }
 }
 
 fn assert_close(actual: f64, expected: f64, label: &str) {
@@ -306,142 +339,205 @@ fn assert_close(actual: f64, expected: f64, label: &str) {
     );
 }
 
-fn label_frame(view: &objc2_app_kit::NSView, title: &str) -> Option<CGRect> {
-    for subview in view.subviews() {
-        if let Some(label) = subview.downcast_ref::<objc2_app_kit::NSTextField>()
+/// Alignment rectangle of `view` (its visible edges, without bezel shadow insets)
+/// in the coordinate space of the popover root view.
+fn root_frame(controls: &PopoverControls, view: &NSView) -> CGRect {
+    let frame = view.frame();
+    let aligned = view.alignmentRectForFrame(frame);
+    let bounds = view.bounds();
+    let local = CGRect::new(
+        objc2_core_foundation::CGPoint::new(
+            bounds.origin.x + aligned.origin.x - frame.origin.x,
+            bounds.origin.y + aligned.origin.y - frame.origin.y,
+        ),
+        aligned.size,
+    );
+    view.convertRect_toView(local, Some(&controls.view))
+}
+
+fn label_frame(controls: &PopoverControls, title: &str) -> Option<CGRect> {
+    let mut pending = vec![controls.view.clone()];
+    while let Some(view) = pending.pop() {
+        if let Some(label) = view.downcast_ref::<objc2_app_kit::NSTextField>()
             && label.stringValue().to_string() == title
         {
-            return Some(label.frame());
+            return Some(root_frame(controls, &view));
         }
+        pending.extend(view.subviews());
     }
     None
 }
 
+/// Visible frames must sit inside the padded content box, top to bottom, without overlap.
+fn assert_stacked(controls: &PopoverControls, frames: &[(CGRect, &str)]) {
+    let height = controls.view.frame().size.height;
+    for (frame, label) in frames {
+        assert!(
+            frame.origin.x >= PADDING_OUTER - 0.5
+                && frame.origin.x + frame.size.width <= MENU_WIDTH - PADDING_OUTER + 0.5,
+            "{label} must stay inside the horizontal padding: {frame:?}"
+        );
+        assert!(
+            frame.origin.y >= PADDING_OUTER - 0.5
+                && frame.origin.y + frame.size.height <= height - PADDING_OUTER + 0.5,
+            "{label} must stay inside the vertical padding of a {height}pt view: {frame:?}"
+        );
+        assert!(
+            frame.size.height > 0.0,
+            "{label} must have an intrinsic height: {frame:?}"
+        );
+    }
+    for pair in frames.windows(2) {
+        let [(upper, upper_label), (lower, lower_label)] = pair else {
+            continue;
+        };
+        assert!(
+            upper.origin.y >= lower.origin.y + lower.size.height - 0.5,
+            "{upper_label} must sit above {lower_label} without overlap: {upper:?} vs {lower:?}"
+        );
+    }
+}
+
 fn check_initial_layout_geometry(mtm: MainThreadMarker) -> Option<()> {
     let controls = build_content_view(mtm);
+    let height = controls.fitted_height();
+    let frame = controls.view.frame();
     assert_eq!(
-        controls.layout_footer(),
-        260.0,
-        "idle popover content must use the exact laid-out height"
+        (frame.origin.x, frame.origin.y, frame.size.width),
+        (0.0, 0.0, MENU_WIDTH),
+        "content view must span the popover width"
     );
-    let duration_heading = label_frame(&controls.view, TITLE_SECTION_DURATION)?;
-    let mode_heading = label_frame(&controls.view, TITLE_SECTION_MODE)?;
-    let frames = [
-        (
-            controls.view.frame(),
-            (0.0, 0.0, 260.0, 260.0),
-            "content view",
-        ),
-        (
-            duration_heading,
-            (16.0, 228.0, 228.0, 16.0),
-            "duration heading",
-        ),
-        (
-            controls.duration_field.frame(),
-            (16.0, 194.0, 72.0, 28.0),
-            "duration field",
-        ),
-        (
-            controls.unit_popup.frame(),
-            (96.0, 192.0, 148.0, 32.0),
-            "unit popup",
-        ),
-        (
-            controls.no_time_limit_button.frame(),
-            (16.0, 166.0, 228.0, 20.0),
-            "no-time-limit checkbox",
-        ),
-        (mode_heading, (16.0, 136.0, 228.0, 16.0), "mode heading"),
-        (
-            controls.mode_system_button.frame(),
-            (16.0, 112.0, 228.0, 20.0),
-            "system-only radio",
-        ),
-        (
-            controls.mode_display_button.frame(),
-            (16.0, 86.0, 228.0, 20.0),
-            "display radio",
-        ),
-        (
-            controls.mode_lid_button.frame(),
-            (16.0, 60.0, 228.0, 20.0),
-            "lid-closed radio",
-        ),
-        (
-            controls.start_stop_button.frame(),
-            (16.0, 16.0, 228.0, 30.0),
-            "start/stop button",
-        ),
-    ];
-    for (frame, expected, label) in frames {
-        assert_frame(frame, expected, label);
+    assert_close(
+        frame.size.height,
+        height,
+        "content view must use its fitted height",
+    );
+    assert_close(
+        controls.fitted_height(),
+        height,
+        "fitting an unchanged view must be stable",
+    );
+    for (view, label) in [
+        (&**controls.preset_control, "preset segments"),
+        (&**controls.mode_control, "mode segments"),
+        (&**controls.start_stop_button, "start/stop button"),
+    ] {
+        assert_close(
+            root_frame(&controls, view).size.width,
+            CONTENT_WIDTH,
+            &format!("{label} must span the padded content width"),
+        );
     }
+    assert_stacked(
+        &controls,
+        &[
+            (
+                label_frame(&controls, TITLE_SECTION_DURATION)?,
+                "duration heading",
+            ),
+            (
+                root_frame(&controls, &controls.preset_control),
+                "preset segments",
+            ),
+            (label_frame(&controls, TITLE_SECTION_MODE)?, "mode heading"),
+            (
+                root_frame(&controls, &controls.mode_control),
+                "mode segments",
+            ),
+            (
+                root_frame(&controls, &controls.start_stop_button),
+                "start/stop button",
+            ),
+        ],
+    );
+    for (view, label) in [
+        (
+            &*controls.custom_row.clone().into_super(),
+            "custom duration row",
+        ),
+        (&*controls.mode_hint_label, "mode hint"),
+        (&*controls.status_view, "status card"),
+        (&*controls.error_label, "error label"),
+    ] {
+        assert!(view.isHidden(), "idle default must hide the {label}");
+    }
+    assert_eq!(
     Some(())
 }
 
-fn check_footer_layout_geometry(mtm: MainThreadMarker) {
+fn check_footer_layout_geometry(mtm: MainThreadMarker) -> Option<()> {
     let controls = build_content_view(mtm);
-    assert_eq!(
-        controls.layout_footer(),
-        260.0,
-        "hidden footer labels must leave the idle height unchanged"
-    );
+    let idle = controls.fitted_height();
 
-    controls
-        .time_label
-        .setStringValue(&NSString::from_str("Ends at 2:30 PM · 2h 0m left"));
-    controls.time_label.setHidden(false);
-    let time_total = controls.layout_footer();
-    let time_frame = controls.time_label.frame();
-    let time_height = time_frame.size.height;
-    assert_eq!(
-        time_frame.origin.x, 16.0,
-        "time label must use the padded content x coordinate"
-    );
-    assert_eq!(
-        time_frame.size.width, 228.0,
-        "time label must span the padded content width"
-    );
+    controls.custom_row.setHidden(false);
+    let custom = controls.fitted_height();
     assert!(
-        time_height >= 16.0,
-        "visible time label must receive at least one line height: {time_frame:?}"
+        custom > idle,
+        "showing the custom row must grow the popover: {custom} vs {idle}"
+    );
+    assert_stacked(
+        &controls,
+        &[
+            (
+                root_frame(&controls, &controls.preset_control),
+                "preset segments",
+            ),
+            (
+                root_frame(&controls, &controls.duration_field),
+                "duration field",
+            ),
+            (label_frame(&controls, TITLE_SECTION_MODE)?, "mode heading"),
+        ],
     );
     assert_close(
-        time_total,
-        266.0 + time_height,
-        "time-only footer height must include spacing, label height, and bottom padding",
+        root_frame(&controls, &controls.unit_popup).origin.x
+            + root_frame(&controls, &controls.unit_popup).size.width,
+        MENU_WIDTH - PADDING_OUTER,
+        "unit popup must end at the padded content edge",
     );
+    controls.custom_row.setHidden(true);
     assert_close(
-        time_total - time_frame.origin.y - time_height,
-        250.0,
-        "time label top placement must follow the fixed top section",
+        controls.fitted_height(),
+        idle,
+        "hiding the custom row must restore the idle height",
     );
 
     controls.error_label.setStringValue(&NSString::from_str(
-        "Enter a whole number from 1 to 365 days.",
+        "Couldn't restore normal sleep: a long failure that wraps across several lines of the popover.",
     ));
     controls.error_label.setHidden(false);
-    let both_total = controls.layout_footer();
-    let error_frame = controls.error_label.frame();
-    let error_height = error_frame.size.height;
-    assert_eq!(
-        error_frame.origin.x, 16.0,
-        "error label must use the padded content x coordinate"
-    );
-    assert_eq!(
-        error_frame.size.width, 228.0,
-        "error label must span the padded content width"
-    );
+    let with_error = controls.fitted_height();
+    let error_frame = root_frame(&controls, &controls.error_label);
     assert!(
-        error_height >= 16.0,
-        "visible error label must receive at least one line height: {error_frame:?}"
+        with_error >= idle + 16.0,
+        "a visible error must grow the popover: {with_error} vs {idle}"
     );
     assert_close(
-        both_total,
-        272.0 + time_height + error_height,
-        "two-line footer height must include both labels, spacing, and bottom padding",
+        error_frame.size.width,
+        CONTENT_WIDTH,
+        "error label must span the padded content width",
     );
+    assert!(
+        error_frame.size.height >= 32.0,
+        "a long error must wrap onto several lines: {error_frame:?}"
+    );
+    assert_stacked(
+        &controls,
+        &[
+            (
+                root_frame(&controls, &controls.start_stop_button),
+                "start/stop button",
+            ),
+            (error_frame, "error label"),
+        ],
+    );
+    controls.error_label.setHidden(true);
+    assert_close(
+        controls.fitted_height(),
+        idle,
+        "hiding the error must restore the idle height",
+    );
+
     assert_close(
         both_total - error_frame.origin.y - error_height,
         256.0 + time_height,
@@ -491,12 +587,10 @@ fn remaining_power_time(harness: &Harness) -> Option<Duration> {
 
 fn check_unit_selection_deadlines(harness: &Harness) -> Option<()> {
     let delegate = &*harness.delegate;
+    select_preset(harness, DurationPreset::Custom);
     harness
-        .no_time_limit_button
-        .setState(NSControlStateValueOff);
-    harness.mode_system_button.setState(NSControlStateValueOn);
-    harness.mode_display_button.setState(NSControlStateValueOff);
-    harness.mode_lid_button.setState(NSControlStateValueOff);
+        .mode_control
+        .setSelectedSegment(segment_of(AwakeMode::SystemOnly.index()));
 
     for (input, unit_index, minimum, maximum, label) in [
         (
@@ -546,9 +640,64 @@ fn check_unit_selection_deadlines(harness: &Harness) -> Option<()> {
     Some(())
 }
 
+fn check_fixed_preset_deadlines(harness: &Harness) -> Option<()> {
+    let delegate = &*harness.delegate;
+    // A bogus custom value proves fixed presets never read the custom field.
+    select_custom_duration(harness, "invalid_number", UNIT_DAYS_INDEX);
+    send_preset_changed(harness);
+    let custom_row_hidden = || {
+        delegate
+            .ivars()
+            .state
+            .try_borrow()
+            .ok()
+            .and_then(|state| state.as_ref().map(|s| s.controls.custom_row.isHidden()))
+    };
+    assert_eq!(
+        custom_row_hidden(),
+        Some(false),
+        "the Custom preset must reveal the duration field"
+    );
+    for preset in [
+        DurationPreset::HalfHour,
+        DurationPreset::OneHour,
+        DurationPreset::TwoHours,
+        DurationPreset::FourHours,
+    ] {
+        select_preset(harness, preset);
+        send_preset_changed(harness);
+        assert_eq!(
+            custom_row_hidden(),
+            Some(true),
+            "{preset:?} must hide the custom duration field"
+        );
+        assert_eq!(
+            delegate
+                .handle_start_stop(Interaction::Interactive)
+                .map_err(|error| error.to_string()),
+            Ok(SessionChange::Started),
+            "{preset:?} session must start"
+        );
+        let expected = preset.fixed_duration()?;
+        let remaining = remaining_power_time(harness)?;
+        assert!(
+            remaining <= expected && remaining.saturating_add(Duration::from_secs(60)) >= expected,
+            "{preset:?} must produce its fixed deadline: remaining {remaining:?}, expected {expected:?}"
+        );
+        assert_eq!(
+            delegate.stop_session().map_err(|error| error.to_string()),
+            Ok(()),
+            "stop {preset:?} session"
+        );
+    }
+    select_custom_duration(harness, DEFAULT_DURATION_TEXT, UNIT_HOURS_INDEX);
+    delegate.update_ui();
+    Some(())
+}
+
 fn check_no_time_limit_display_mode(harness: &Harness) -> Option<()> {
     let delegate = &*harness.delegate;
-    harness.no_time_limit_button.setState(NSControlStateValueOn);
+    select_preset(harness, DurationPreset::Unlimited);
     delegate
         .ivars()
         .state
@@ -583,9 +732,7 @@ fn check_no_time_limit_display_mode(harness: &Harness) -> Option<()> {
         Ok(SessionChange::Stopped),
         "no-time-limit display session must stop"
     );
-    harness
-        .no_time_limit_button
-        .setState(NSControlStateValueOff);
+    select_preset(harness, DurationPreset::Custom);
     delegate
         .ivars()
         .state
@@ -818,12 +965,10 @@ fn check_control_wiring(harness: &Harness) -> Option<()> {
         "status button must dispatch both mouse buttons"
     );
     for (control, action) in [
-        (&**button, sel!(statusItemClicked:)),
-        (&*harness.no_time_limit_button, sel!(noTimeLimitChanged:)),
-        (&*harness.mode_system_button, sel!(awakeModeChanged:)),
-        (&*harness.mode_display_button, sel!(awakeModeChanged:)),
-        (&*harness.mode_lid_button, sel!(awakeModeChanged:)),
-        (&*harness.start_stop_button, sel!(startStopClicked:)),
+        (&***button, sel!(statusItemClicked:)),
+        (&**harness.preset_control, sel!(presetChanged:)),
+        (&**harness.mode_control, sel!(awakeModeChanged:)),
+        (&**harness.start_stop_button, sel!(startStopClicked:)),
     ] {
         assert_eq!(
             control.target().as_deref().map(std::ptr::from_ref),
@@ -840,9 +985,7 @@ fn check_control_wiring(harness: &Harness) -> Option<()> {
 }
 
 fn check_interactive_authorization(harness: &Harness, files: &IsolatedFiles) -> Option<()> {
-    harness
-        .no_time_limit_button
-        .setState(NSControlStateValueOff);
+    select_preset(harness, DurationPreset::Custom);
     harness
         .duration_field
         .setStringValue(&NSString::from_str("1"));
@@ -874,9 +1017,7 @@ fn check_interactive_authorization(harness: &Harness, files: &IsolatedFiles) -> 
 
 fn check_cool_thermal_state(harness: &Harness, files: &IsolatedFiles) -> Option<()> {
     let delegate = &*harness.delegate;
-    harness
-        .no_time_limit_button
-        .setState(NSControlStateValueOff);
+    select_preset(harness, DurationPreset::Custom);
     harness
         .duration_field
         .setStringValue(&NSString::from_str("1"));
@@ -1034,14 +1175,13 @@ struct Harness {
     delegate: objc2::rc::Retained<AppDelegate>,
     notif: objc2::rc::Retained<NSNotification>,
     duration_field: objc2::rc::Retained<objc2_app_kit::NSTextField>,
-    no_time_limit_button: objc2::rc::Retained<objc2_app_kit::NSButton>,
-    mode_system_button: objc2::rc::Retained<objc2_app_kit::NSButton>,
-    mode_display_button: objc2::rc::Retained<objc2_app_kit::NSButton>,
-    mode_lid_button: objc2::rc::Retained<objc2_app_kit::NSButton>,
+    preset_control: objc2::rc::Retained<NSSegmentedControl>,
+    mode_control: objc2::rc::Retained<NSSegmentedControl>,
     unit_popup: objc2::rc::Retained<objc2_app_kit::NSPopUpButton>,
     start_stop_button: objc2::rc::Retained<objc2_app_kit::NSButton>,
     status_item: objc2::rc::Retained<NSStatusItem>,
-    time_label: objc2::rc::Retained<objc2_app_kit::NSTextField>,
+    status_view: objc2::rc::Retained<objc2_app_kit::NSStackView>,
+    headline_label: objc2::rc::Retained<objc2_app_kit::NSTextField>,
     error_label: objc2::rc::Retained<objc2_app_kit::NSTextField>,
 }
 fn initialize_harness(
@@ -1086,28 +1226,26 @@ fn initialize_harness(
     let state_opt = delegate.ivars().state.borrow();
     let state = state_opt.as_ref()?;
     let duration_field = state.controls.duration_field.clone();
-    let no_time_limit_button = state.controls.no_time_limit_button.clone();
-    let mode_system_button = state.controls.mode_system_button.clone();
-    let mode_display_button = state.controls.mode_display_button.clone();
-    let mode_lid_button = state.controls.mode_lid_button.clone();
+    let preset_control = state.controls.preset_control.clone();
+    let mode_control = state.controls.mode_control.clone();
     let unit_popup = state.controls.unit_popup.clone();
     let start_stop_button = state.controls.start_stop_button.clone();
     let status_item = state.status_item.clone();
-    let time_label = state.controls.time_label.clone();
+    let status_view = state.controls.status_view.clone();
+    let headline_label = state.controls.headline_label.clone();
     let error_label = state.controls.error_label.clone();
     drop(state_opt);
     Some(Harness {
         delegate,
         notif,
         duration_field,
-        no_time_limit_button,
-        mode_system_button,
-        mode_display_button,
-        mode_lid_button,
+        preset_control,
+        mode_control,
         unit_popup,
         start_stop_button,
         status_item,
-        time_label,
+        status_view,
+        headline_label,
         error_label,
     })
 }
@@ -1115,9 +1253,13 @@ fn check_initial_controls(mtm: MainThreadMarker) {
     // 1. Test build_content_view
     let controls = build_content_view(mtm);
     assert_eq!(
-        controls.no_time_limit_button.title().to_string(),
-        TITLE_NO_TIME_LIMIT,
-        "Unexpected value for controls.no_time_limit_button.title().to_string()"
+        controls
+            .preset_control
+            .toolTipForSegment(segment_of(DurationPreset::Unlimited.index()))
+            .map(|tip| tip.to_string())
+            .as_deref(),
+        Some(TITLE_NO_TIME_LIMIT),
+        "unlimited preset must explain itself"
     );
     assert_eq!(
         controls.start_stop_button.title().to_string(),
@@ -1125,34 +1267,43 @@ fn check_initial_controls(mtm: MainThreadMarker) {
         "Unexpected value for controls.start_stop_button.title().to_string()"
     );
     assert_eq!(
-        controls.mode_system_button.title().to_string(),
-        TITLE_MODE_SYSTEM,
-        "Unexpected value for controls.mode_system_button.title().to_string()"
+        controls
+            .mode_control
+            .labelForSegment(0)
+            .map(|label| label.to_string())
+            .as_deref(),
+        Some(AwakeMode::SystemOnly.label()),
+        "Unexpected awake-mode segment state"
     );
     assert_eq!(
-        controls.mode_display_button.title().to_string(),
-        TITLE_MODE_DISPLAY,
-        "Unexpected value for controls.mode_display_button.title().to_string()"
+        controls
+            .mode_control
+            .labelForSegment(1)
+            .map(|label| label.to_string())
+            .as_deref(),
+        Some(AwakeMode::Display.label()),
+        "Unexpected awake-mode segment state"
     );
     assert_eq!(
-        controls.mode_lid_button.title().to_string(),
-        TITLE_MODE_LID,
-        "Unexpected value for controls.mode_lid_button.title().to_string()"
+        controls
+            .mode_control
+            .labelForSegment(2)
+            .map(|label| label.to_string())
+            .as_deref(),
+        Some(AwakeMode::LidClosed.label()),
+        "Unexpected awake-mode segment state"
     );
-    assert_eq!(
-        controls.mode_system_button.state(),
-        NSControlStateValueOn,
-        "Unexpected value for controls.mode_system_button.state()"
+    assert!(
+        controls.mode_control.isSelectedForSegment(0),
+        "Unexpected awake-mode segment state"
     );
-    assert_eq!(
-        controls.mode_display_button.state(),
-        NSControlStateValueOff,
-        "Unexpected value for controls.mode_display_button.state()"
+    assert!(
+        !controls.mode_control.isSelectedForSegment(1),
+        "Unexpected awake-mode segment state"
     );
-    assert_eq!(
-        controls.mode_lid_button.state(),
-        NSControlStateValueOff,
-        "Unexpected value for controls.mode_lid_button.state()"
+    assert!(
+        !controls.mode_control.isSelectedForSegment(2),
+        "Unexpected awake-mode segment state"
     );
     assert_eq!(
         controls.awake_mode(),
@@ -1160,8 +1311,8 @@ fn check_initial_controls(mtm: MainThreadMarker) {
         "Unexpected value for controls.awake_mode()"
     );
 
-    for view in controls.view.subviews() {
-        let frame = view.frame();
+    for view in controls.content.subviews() {
+        let frame = view.alignmentRectForFrame(view.frame());
         assert!(
             frame.origin.x + frame.size.width <= MENU_WIDTH - PADDING_OUTER + 0.5,
             "every control must end inside the padded popover width: {frame:?}"
@@ -1170,23 +1321,20 @@ fn check_initial_controls(mtm: MainThreadMarker) {
 
     check_initial_radio_selection(&controls);
 }
-fn check_initial_radio_selection(controls: &melaffeine_ffi::ui::PopoverControls) {
+fn check_initial_radio_selection(controls: &PopoverControls) {
     // Test exclusive radio selection updates
     controls.set_awake_mode(AwakeMode::Display);
-    assert_eq!(
-        controls.mode_system_button.state(),
-        NSControlStateValueOff,
-        "Unexpected value for controls.mode_system_button.state()"
+    assert!(
+        !controls.mode_control.isSelectedForSegment(0),
+        "Unexpected awake-mode segment state"
     );
-    assert_eq!(
-        controls.mode_display_button.state(),
-        NSControlStateValueOn,
-        "Unexpected value for controls.mode_display_button.state()"
+    assert!(
+        controls.mode_control.isSelectedForSegment(1),
+        "Unexpected awake-mode segment state"
     );
-    assert_eq!(
-        controls.mode_lid_button.state(),
-        NSControlStateValueOff,
-        "Unexpected value for controls.mode_lid_button.state()"
+    assert!(
+        !controls.mode_control.isSelectedForSegment(2),
+        "Unexpected awake-mode segment state"
     );
     assert_eq!(
         controls.awake_mode(),
@@ -1195,20 +1343,17 @@ fn check_initial_radio_selection(controls: &melaffeine_ffi::ui::PopoverControls)
     );
 
     controls.set_awake_mode(AwakeMode::LidClosed);
-    assert_eq!(
-        controls.mode_system_button.state(),
-        NSControlStateValueOff,
-        "Unexpected value for controls.mode_system_button.state()"
+    assert!(
+        !controls.mode_control.isSelectedForSegment(0),
+        "Unexpected awake-mode segment state"
     );
-    assert_eq!(
-        controls.mode_display_button.state(),
-        NSControlStateValueOff,
-        "Unexpected value for controls.mode_display_button.state()"
+    assert!(
+        !controls.mode_control.isSelectedForSegment(1),
+        "Unexpected awake-mode segment state"
     );
-    assert_eq!(
-        controls.mode_lid_button.state(),
-        NSControlStateValueOn,
-        "Unexpected value for controls.mode_lid_button.state()"
+    assert!(
+        controls.mode_control.isSelectedForSegment(2),
+        "Unexpected awake-mode segment state"
     );
     assert_eq!(
         controls.awake_mode(),
@@ -1217,20 +1362,17 @@ fn check_initial_radio_selection(controls: &melaffeine_ffi::ui::PopoverControls)
     );
 
     controls.set_awake_mode(AwakeMode::SystemOnly);
-    assert_eq!(
-        controls.mode_system_button.state(),
-        NSControlStateValueOn,
-        "Unexpected value for controls.mode_system_button.state()"
+    assert!(
+        controls.mode_control.isSelectedForSegment(0),
+        "Unexpected awake-mode segment state"
     );
-    assert_eq!(
-        controls.mode_display_button.state(),
-        NSControlStateValueOff,
-        "Unexpected value for controls.mode_display_button.state()"
+    assert!(
+        !controls.mode_control.isSelectedForSegment(1),
+        "Unexpected awake-mode segment state"
     );
-    assert_eq!(
-        controls.mode_lid_button.state(),
-        NSControlStateValueOff,
-        "Unexpected value for controls.mode_lid_button.state()"
+    assert!(
+        !controls.mode_control.isSelectedForSegment(2),
+        "Unexpected awake-mode segment state"
     );
     assert_eq!(
         controls.awake_mode(),
@@ -1245,59 +1387,61 @@ fn check_initial_radio_selection(controls: &melaffeine_ffi::ui::PopoverControls)
     );
 }
 fn check_delegate_controls(harness: &Harness) {
-    let mode_system_button = &*harness.mode_system_button;
-    let mode_display_button = &*harness.mode_display_button;
-    let mode_lid_button = &*harness.mode_lid_button;
-
     assert_eq!(
-        mode_system_button.title().to_string(),
-        TITLE_MODE_SYSTEM,
-        "Unexpected value for mode_system_button.title().to_string()"
-    );
-    assert_eq!(
-        mode_system_button.state(),
-        NSControlStateValueOn,
-        "Unexpected value for mode_system_button.state()"
+        harness
+            .mode_control
+            .labelForSegment(0)
+            .map(|label| label.to_string())
+            .as_deref(),
+        Some(AwakeMode::SystemOnly.label()),
+        "Unexpected awake-mode segment state"
     );
     assert!(
-        mode_system_button.isEnabled(),
-        "Expected condition: mode_system_button.isEnabled()"
-    );
-    assert_eq!(
-        mode_display_button.title().to_string(),
-        TITLE_MODE_DISPLAY,
-        "Unexpected value for mode_display_button.title().to_string()"
-    );
-    assert_eq!(
-        mode_display_button.state(),
-        NSControlStateValueOff,
-        "Unexpected value for mode_display_button.state()"
+        harness.mode_control.isSelectedForSegment(0),
+        "Unexpected awake-mode segment state"
     );
     assert!(
-        mode_display_button.isEnabled(),
-        "Expected condition: mode_display_button.isEnabled()"
+        harness.mode_control.isEnabledForSegment(0),
+        "Expected condition: harness.mode_control.isEnabledForSegment(0)"
     );
     assert_eq!(
-        mode_lid_button.title().to_string(),
-        TITLE_MODE_LID,
-        "Unexpected value for mode_lid_button.title().to_string()"
-    );
-    assert_eq!(
-        mode_lid_button.state(),
-        NSControlStateValueOff,
-        "Unexpected value for mode_lid_button.state()"
+        harness
+            .mode_control
+            .labelForSegment(1)
+            .map(|label| label.to_string())
+            .as_deref(),
+        Some(AwakeMode::Display.label()),
+        "Unexpected awake-mode segment state"
     );
     assert!(
-        mode_lid_button.isEnabled(),
-        "Expected condition: mode_lid_button.isEnabled()"
+        !harness.mode_control.isSelectedForSegment(1),
+        "Unexpected awake-mode segment state"
+    );
+    assert!(
+        harness.mode_control.isEnabledForSegment(1),
+        "Expected condition: harness.mode_control.isEnabledForSegment(1)"
+    );
+    assert_eq!(
+        harness
+            .mode_control
+            .labelForSegment(2)
+            .map(|label| label.to_string())
+            .as_deref(),
+        Some(AwakeMode::LidClosed.label()),
+        "Unexpected awake-mode segment state"
+    );
+    assert!(
+        !harness.mode_control.isSelectedForSegment(2),
+        "Unexpected awake-mode segment state"
+    );
+    assert!(
+        harness.mode_control.isEnabledForSegment(LID_SEGMENT),
+        "Expected condition: harness.mode_control.isEnabledForSegment(LID_SEGMENT)"
     );
 }
 
 fn check_indefinite_lid_selection(harness: &Harness) -> Option<()> {
     let delegate = &*harness.delegate;
-    let no_time_limit_button = &*harness.no_time_limit_button;
-    let mode_system_button = &*harness.mode_system_button;
-    let mode_lid_button = &*harness.mode_lid_button;
     // Ticking No time limit while LidClosed is selected switches to SystemOnly and disables lid radio
     delegate
         .ivars()
@@ -1306,10 +1450,9 @@ fn check_indefinite_lid_selection(harness: &Harness) -> Option<()> {
         .as_ref()?
         .controls
         .set_awake_mode(AwakeMode::LidClosed);
-    assert_eq!(
-        mode_lid_button.state(),
-        NSControlStateValueOn,
-        "Unexpected value for mode_lid_button.state()"
+    assert!(
+        harness.mode_control.isSelectedForSegment(2),
+        "Unexpected awake-mode segment state"
     );
     assert_eq!(
         delegate
@@ -1323,28 +1466,26 @@ fn check_indefinite_lid_selection(harness: &Harness) -> Option<()> {
         "Unexpected value for delegate .ivars().state .borrow() .as_ref() ? .controls .awake_mode()"
     );
 
-    no_time_limit_button.setState(NSControlStateValueOn);
+    select_preset(harness, DurationPreset::Unlimited);
     #[expect(
         unsafe_code,
-        reason = "Exercise the registered noTimeLimitChanged: Objective-C callback through its selector ABI"
+        reason = "Exercise the registered presetChanged: Objective-C callback through its selector ABI"
     )]
     // SAFETY: The retained delegate implements the registered selector with a single object sender argument; receiver and sender remain live on the main thread.
     unsafe {
-        let _: () = msg_send![delegate, noTimeLimitChanged: no_time_limit_button];
+        let _: () = msg_send![delegate, presetChanged: &*harness.preset_control];
     }
-    assert_eq!(
-        mode_system_button.state(),
-        NSControlStateValueOn,
-        "Unexpected value for mode_system_button.state()"
-    );
-    assert_eq!(
-        mode_lid_button.state(),
-        NSControlStateValueOff,
-        "Unexpected value for mode_lid_button.state()"
+    assert!(
+        harness.mode_control.isSelectedForSegment(0),
+        "Unexpected awake-mode segment state"
     );
     assert!(
-        !mode_lid_button.isEnabled(),
-        "Expected condition: !mode_lid_button.isEnabled()"
+        !harness.mode_control.isSelectedForSegment(2),
+        "Unexpected awake-mode segment state"
+    );
+    assert!(
+        !harness.mode_control.isEnabledForSegment(LID_SEGMENT),
+        "Expected condition: !harness.mode_control.isEnabledForSegment(LID_SEGMENT)"
     );
     assert_eq!(
         delegate
@@ -1357,20 +1498,28 @@ fn check_indefinite_lid_selection(harness: &Harness) -> Option<()> {
         AwakeMode::SystemOnly,
         "Unexpected value for delegate .ivars().state .borrow() .as_ref() ? .controls .awake_mode()"
     );
+    {
+        let state = delegate.ivars().state.try_borrow().ok()?;
+        let hint = &state.as_ref()?.controls.mode_hint_label;
+        assert!(
+            !hint.isHidden() && hint.stringValue().to_string() == HINT_LID_NEEDS_LIMIT,
+            "the unlimited preset must explain why lid-closed mode is disabled"
+        );
+    }
 
     // Untick No time limit
-    no_time_limit_button.setState(NSControlStateValueOff);
+    select_preset(harness, DurationPreset::Custom);
     #[expect(
         unsafe_code,
-        reason = "Exercise the registered noTimeLimitChanged: Objective-C callback through its selector ABI"
+        reason = "Exercise the registered presetChanged: Objective-C callback through its selector ABI"
     )]
     // SAFETY: The retained delegate implements the registered selector with a single object sender argument; receiver and sender remain live on the main thread.
     unsafe {
-        let _: () = msg_send![delegate, noTimeLimitChanged: no_time_limit_button];
+        let _: () = msg_send![delegate, presetChanged: &*harness.preset_control];
     }
     assert!(
-        mode_lid_button.isEnabled(),
-        "Expected condition: mode_lid_button.isEnabled()"
+        harness.mode_control.isEnabledForSegment(LID_SEGMENT),
+        "Expected condition: harness.mode_control.isEnabledForSegment(LID_SEGMENT)"
     );
 
     Some(())
@@ -1527,7 +1676,6 @@ fn check_hot_lid_refusal(harness: &Harness, files: &IsolatedFiles) -> Option<()>
 
 fn check_inline_errors(harness: &Harness) -> Option<()> {
     let delegate = &*harness.delegate;
-    let no_time_limit_button = &*harness.no_time_limit_button;
     let error_label = &*harness.error_label;
     // Validation error display and persistence across update_ui
     let idle_height = delegate
@@ -1536,7 +1684,7 @@ fn check_inline_errors(harness: &Harness) -> Option<()> {
         .borrow()
         .as_ref()?
         .controls
-        .layout_footer();
+        .fitted_height();
     delegate.show_error("Test Error Message");
     assert_eq!(
         error_label.stringValue().to_string(),
@@ -1553,7 +1701,7 @@ fn check_inline_errors(harness: &Harness) -> Option<()> {
         .borrow()
         .as_ref()?
         .controls
-        .layout_footer();
+        .fitted_height();
     assert!(
         idle_height < error_height,
         "Expected idle content height ({idle_height}) to be less than height with error shown ({error_height})"
@@ -1568,14 +1716,14 @@ fn check_inline_errors(harness: &Harness) -> Option<()> {
         !error_label.isHidden(),
         "Expected condition: !error_label.isHidden()"
     );
-    // Action handler: noTimeLimitChanged clears error
+    // Action handler: presetChanged clears error
     #[expect(
         unsafe_code,
-        reason = "Exercise the registered noTimeLimitChanged: Objective-C callback through its selector ABI"
+        reason = "Exercise the registered presetChanged: Objective-C callback through its selector ABI"
     )]
     // SAFETY: The retained delegate implements the registered selector with a single object sender argument; receiver and sender remain live on the main thread.
     unsafe {
-        let _: () = msg_send![delegate, noTimeLimitChanged: no_time_limit_button];
+        let _: () = msg_send![delegate, presetChanged: &*harness.preset_control];
     }
     assert_eq!(
         error_label.stringValue().to_string(),
@@ -1593,10 +1741,8 @@ fn check_inline_errors(harness: &Harness) -> Option<()> {
 fn check_finite_session(harness: &Harness) {
     let delegate = &*harness.delegate;
     let duration_field = &*harness.duration_field;
-    let mode_lid_button = &*harness.mode_lid_button;
     let unit_popup = &*harness.unit_popup;
     let start_stop_button = &*harness.start_stop_button;
-    let time_label = &*harness.time_label;
     let error_label = &*harness.error_label;
     // Finite session start / stop (minutes)
     duration_field.setStringValue(&NSString::from_str("15"));
@@ -1618,8 +1764,8 @@ fn check_finite_session(harness: &Harness) {
         "Expected condition: error_label.isHidden()"
     );
     assert!(
-        !time_label.isHidden(),
-        "Expected condition: !time_label.isHidden()"
+        !harness.status_view.isHidden(),
+        "Expected condition: !harness.status_view.isHidden()"
     );
     assert_eq!(
         start_stop_button.title().to_string(),
@@ -1627,8 +1773,8 @@ fn check_finite_session(harness: &Harness) {
         "Unexpected value for start_stop_button.title().to_string()"
     );
     assert!(
-        !mode_lid_button.isEnabled(),
-        "Expected condition: !mode_lid_button.isEnabled()"
+        !harness.mode_control.isEnabledForSegment(LID_SEGMENT),
+        "Expected condition: !harness.mode_control.isEnabledForSegment(LID_SEGMENT)"
     );
 }
 
@@ -1701,8 +1847,8 @@ fn check_countdown(harness: &Harness) -> Option<()> {
         "Unexpected value for start_stop_button.title().to_string()"
     );
     assert!(
-        mode_lid_button.isEnabled(),
-        "Expected condition: mode_lid_button.isEnabled()"
+        harness.mode_control.isEnabledForSegment(LID_SEGMENT),
+        "Expected condition: harness.mode_control.isEnabledForSegment(LID_SEGMENT)"
     );
 
     Some(())
@@ -1740,8 +1886,8 @@ fn check_indefinite_display(harness: &Harness) -> Option<()> {
         "Unexpected value for start_stop_button.title().to_string()"
     );
     assert!(
-        !mode_lid_button.isEnabled(),
-        "Expected condition: !mode_lid_button.isEnabled()"
+        !harness.mode_control.isEnabledForSegment(LID_SEGMENT),
+        "Expected condition: !harness.mode_control.isEnabledForSegment(LID_SEGMENT)"
     );
     assert_eq!(
         delegate
@@ -1762,15 +1908,13 @@ fn check_indefinite_display(harness: &Harness) -> Option<()> {
 fn check_invalid_duration(harness: &Harness) {
     let delegate = &*harness.delegate;
     let duration_field = &*harness.duration_field;
-    let no_time_limit_button = &*harness.no_time_limit_button;
-    let mode_lid_button = &*harness.mode_lid_button;
     let error_label = &*harness.error_label;
     // Invalid input error path
-    no_time_limit_button.setState(NSControlStateValueOff);
+    select_preset(harness, DurationPreset::Custom);
     delegate.update_ui();
     assert!(
-        mode_lid_button.isEnabled(),
-        "Expected condition: mode_lid_button.isEnabled()"
+        harness.mode_control.isEnabledForSegment(LID_SEGMENT),
+        "Expected condition: harness.mode_control.isEnabledForSegment(LID_SEGMENT)"
     );
     duration_field.setStringValue(&NSString::from_str("invalid_number"));
     assert_eq!(
@@ -1992,9 +2136,8 @@ fn check_popover_focus_log(harness: &Harness, files: &IsolatedFiles) -> Option<(
 fn check_ipc_invalid_toggle(harness: &Harness) {
     let delegate = &*harness.delegate;
     let duration_field = &*harness.duration_field;
-    let no_time_limit_button = &*harness.no_time_limit_button;
     // Toggle when inactive with invalid input must report the validation error.
-    no_time_limit_button.setState(NSControlStateValueOff);
+    select_preset(harness, DurationPreset::Custom);
     duration_field.setStringValue(&NSString::from_str("invalid_number"));
     let invalid_toggle = delegate.execute_ipc_command(&IpcCommand::Toggle);
     assert_eq!(
@@ -2012,11 +2155,9 @@ fn check_ipc_invalid_toggle(harness: &Harness) {
 
 fn check_ipc_finite_start(harness: &Harness) {
     let delegate = &*harness.delegate;
-    let no_time_limit_button = &*harness.no_time_limit_button;
-    let time_label = &*harness.time_label;
     let error_label = &*harness.error_label;
     // A finite IPC start remains finite even when the editable checkbox is checked.
-    no_time_limit_button.setState(NSControlStateValueOn);
+    select_preset(harness, DurationPreset::Unlimited);
     delegate.show_error("stale successful start error");
     let start_resp = delegate.execute_ipc_command(&IpcCommand::Start {
         duration: Some(Duration::from_mins(2)),
@@ -2028,13 +2169,13 @@ fn check_ipc_finite_start(harness: &Harness) {
     );
     delegate.update_ui();
     assert!(
-        !time_label.isHidden(),
-        "Expected condition: !time_label.isHidden()"
+        !harness.status_view.isHidden(),
+        "Expected condition: !harness.status_view.isHidden()"
     );
     assert_ne!(
-        time_label.stringValue().to_string(),
+        harness.headline_label.stringValue().to_string(),
         "",
-        "Unexpected value for time_label.stringValue().to_string()"
+        "Unexpected value for harness.headline_label.stringValue().to_string()"
     );
     assert_eq!(
         error_label.stringValue().to_string(),
@@ -2322,14 +2463,14 @@ fn check_busy_state(harness: &Harness) -> Option<()> {
 
 fn check_failed_quit(harness: &Harness, files: &IsolatedFiles) -> Option<()> {
     let delegate = &*harness.delegate;
-    harness
-        .no_time_limit_button
-        .setState(NSControlStateValueOff);
+    select_preset(harness, DurationPreset::Custom);
     harness
         .duration_field
         .setStringValue(&NSString::from_str("1"));
     harness.unit_popup.selectItemAtIndex(UNIT_HOURS_INDEX);
-    harness.mode_lid_button.setState(NSControlStateValueOn);
+    harness
+        .mode_control
+        .setSelectedSegment(segment_of(AwakeMode::LidClosed.index()));
     harness_value(delegate.ivars().state.try_borrow())?
         .as_ref()?
         .controls
@@ -2426,7 +2567,7 @@ fn render_view(harness: &Harness, window: &NSWindow, path: &str) -> Option<()> {
     let delegate = &*harness.delegate;
     let render_state = delegate.ivars().state.borrow();
     let render_controls = &render_state.as_ref()?.controls;
-    let total_h = render_controls.layout_footer();
+    let total_h = render_controls.fitted_height();
     let view = &render_controls.view;
     window.setContentSize(objc2_core_foundation::CGSize::new(MENU_WIDTH, total_h));
     window.setContentView(Some(view));
@@ -2477,7 +2618,7 @@ fn render_if_requested(harness: &Harness) -> Option<()> {
             .borrow()
             .as_ref()?
             .controls
-            .layout_footer();
+            .fitted_height();
         let win_frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(MENU_WIDTH, initial_h));
         #[expect(
             unsafe_code,
@@ -2510,9 +2651,7 @@ fn render_if_requested(harness: &Harness) -> Option<()> {
         );
         let idle_state = delegate.ivars().state.borrow();
         let idle_controls = &idle_state.as_ref()?.controls;
-        idle_controls
-            .no_time_limit_button
-            .setState(NSControlStateValueOff);
+        idle_controls.set_preset(DurationPreset::default());
         idle_controls.set_awake_mode(AwakeMode::SystemOnly);
         drop(idle_state);
         delegate.update_ui();

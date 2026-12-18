@@ -1,40 +1,66 @@
 //! Behavioral integration tests for ui projection.
 #![cfg(test)]
 
+use std::time::Duration;
+
 use melaffeine_core::presentation::{
-    ICON_ACTIVE, ICON_INACTIVE, SessionActivity, TITLE_START, TITLE_STOP, TimeLimit, UiProjection,
+    ActiveTime, AwakeMode, DurationPreset, HINT_LID_NEEDS_LIMIT, ICON_ACTIVE, ICON_INACTIVE,
+    SessionView, StatusCard, TITLE_START, TITLE_STOP, TimeLimit, UiProjection,
     compute_ui_projection,
 };
 
+fn idle(preset: DurationPreset) -> UiProjection {
+    compute_ui_projection(SessionView::Idle { preset })
+}
+
+fn active(mode: AwakeMode, time: ActiveTime) -> UiProjection {
+    compute_ui_projection(SessionView::Active { mode, time })
+}
+
 #[test]
 fn compute_ui_projection_table() {
-    let inactive = |finite: bool| UiProjection {
+    let finite_idle = |custom: bool| UiProjection {
         start_stop_title: TITLE_START,
         status_icon: ICON_INACTIVE,
-        inputs_enabled: true,
-        duration_enabled: finite,
-        lid_enabled: finite,
-        countdown_text: None,
+        setup_visible: true,
+        custom_duration_visible: custom,
+        lid_enabled: true,
+        mode_hint: None,
+        status: None,
     };
-    let active = |countdown_text: Option<String>| UiProjection {
-        start_stop_title: TITLE_STOP,
-        status_icon: ICON_ACTIVE,
-        inputs_enabled: false,
-        duration_enabled: false,
-        lid_enabled: false,
-        countdown_text,
-    };
-
-    // (active, no_time_limit, countdown input) -> expected projection
     let cases = [
-        (false, false, None, inactive(true)),
-        (false, false, Some("Ignored"), inactive(true)),
-        (false, true, None, inactive(false)),
-        (false, true, Some("Ignored"), inactive(false)),
-        (true, false, Some("Ends at 18:30 · 1h 59m left"), {
-            let mut p = active(None);
-            p.countdown_text = Some(String::from("Ends at 18:30 · 1h 59m left"));
-            p
+        (DurationPreset::HalfHour, finite_idle(false)),
+        (DurationPreset::OneHour, finite_idle(false)),
+        (DurationPreset::TwoHours, finite_idle(false)),
+        (DurationPreset::FourHours, finite_idle(false)),
+        (DurationPreset::Custom, finite_idle(true)),
+        (
+            DurationPreset::Unlimited,
+            UiProjection {
+                start_stop_title: TITLE_START,
+                status_icon: ICON_INACTIVE,
+                setup_visible: true,
+                custom_duration_visible: false,
+                lid_enabled: false,
+                mode_hint: Some(HINT_LID_NEEDS_LIMIT),
+                status: None,
+            },
+        ),
+    ];
+    for (preset, expected) in cases {
+        assert_eq!(idle(preset), expected, "idle projection for {preset:?}");
+    }
+}
+
+#[test]
+fn active_projection_hides_setup_and_shows_status_card() {
+    let projection = active(
+        AwakeMode::Display,
+        ActiveTime::Remaining {
+            ends_at: String::from("18:30"),
+            left: String::from("1h 59m"),
+        },
+    );
         }),
         (true, false, None, active(None)),
         (true, true, Some("Ends at 18:30 · 1h 59m left"), {
@@ -43,23 +69,55 @@ fn compute_ui_projection_table() {
             p
         }),
         (true, true, None, active(None)),
-    ];
-
-    for (is_active, no_time_limit, countdown, expected) in cases {
-        let activity = if is_active {
-            SessionActivity::Active
-        } else {
-            SessionActivity::Idle
-        };
-        let time_limit = if no_time_limit {
-            TimeLimit::Unlimited
-        } else {
-            TimeLimit::Finite
-        };
-        assert_eq!(
-            compute_ui_projection(activity, time_limit, countdown.map(str::to_string)),
-            expected,
-            "Unexpected value for compute_ui_projection(is_active, no_time_limit, countdown.map(str::to_string))"
         );
     }
+    assert_eq!(
+        DurationPreset::from_index(DurationPreset::ALL.len()),
+        None,
+        "out-of-range preset"
+    );
+    let expected = [
+        ("30m", Some(Duration::from_mins(30)), TimeLimit::Finite),
+        ("1h", Some(Duration::from_hours(1)), TimeLimit::Finite),
+        ("2h", Some(Duration::from_hours(2)), TimeLimit::Finite),
+        ("4h", Some(Duration::from_hours(4)), TimeLimit::Finite),
+        ("∞", None, TimeLimit::Unlimited),
+        ("Custom", None, TimeLimit::Finite),
+    ];
+    for (preset, (label, duration, limit)) in DurationPreset::ALL.into_iter().zip(expected) {
+        assert_eq!(preset.label(), label, "{preset:?} label");
+        assert_eq!(preset.fixed_duration(), duration, "{preset:?} duration");
+        assert_eq!(preset.time_limit(), limit, "{preset:?} time limit");
+    }
+    assert_eq!(
+        DurationPreset::default(),
+        DurationPreset::TwoHours,
+        "default preset keeps the previous two-hour default"
+    );
+}
+
+#[test]
+fn awake_modes_round_trip_with_labels() {
+    let expected = [
+        ("Screen off", "Let the screen turn off"),
+        ("Screen on", "Keep the screen on"),
+        ("Lid closed", "Keep running with lid closed"),
+    ];
+    for (index, (mode, (label, description))) in
+        AwakeMode::ALL.into_iter().zip(expected).enumerate()
+    {
+        assert_eq!(mode.index(), index, "{mode:?} index");
+        assert_eq!(
+            AwakeMode::from_index(index),
+            Some(mode),
+            "{mode:?} round trip"
+        );
+        assert_eq!(mode.label(), label, "{mode:?} label");
+        assert_eq!(mode.description(), description, "{mode:?} description");
+    }
+    assert_eq!(
+        AwakeMode::from_index(AwakeMode::ALL.len()),
+        None,
+        "out-of-range mode"
+    );
 }
