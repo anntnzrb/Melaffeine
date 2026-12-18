@@ -148,7 +148,7 @@ just verus   # unbounded proofs: Verus release 0.2026.12.13.c2ee748, `vstd` pinn
 
 Miri does not apply: every `unsafe` block calls AppKit or IOKit, which Miri cannot execute, and there is no pure-Rust unsafe code. Keep it that way; add a Miri job if pure-Rust unsafe ever appears.
 
-Releases: a push to `main` cuts a release only when a shipped input changes (`crates/**` except `tests/`, the root `Cargo.toml`/`Cargo.lock`, `Resources/`, the Nix build, or `rust-toolchain.toml`). Test-only, docs, fuzz, and CI changes skip it; run the Release workflow manually to force one.
+Releases: a push to `main` cuts a release only when a shipped input changes (`crates/**` except `tests/`, the root `Cargo.toml`/`Cargo.lock`, `Resources/`, the Nix build, or `rust-toolchain.toml`). Test-only, docs, fuzz, and CI changes skip it; run the Release workflow manually to force one. Path filters cannot see inline `#[cfg(test)]`/`#[cfg(kani)]` modules inside `src/`, so a PR that changes only those must include `[skip release]` in its title (merge commits use the PR title, and the workflow skips that marker).
 
 Merging: a ruleset on `main` requires a pull request and the `gates`, `governance`, `mutants`, `kani`, `verus`, and Nix checks. Changes to the CODEOWNERS-listed gate files always fail `governance`; only the repository admin may merge those, through the ruleset bypass.
 
