@@ -1025,6 +1025,25 @@ printf '%s' "$value" > "$state"
     }
 
     #[test]
+    fn applescript_escaping_preserves_shell_constructs() {
+        assert_eq!(
+            escape_for_applescript("\\"),
+            "\\\\",
+            "a shell backslash must remain escaped after AppleScript quoting"
+        );
+        assert_eq!(
+            escape_for_applescript("\""),
+            "\\\"",
+            "a quote must remain escaped inside the AppleScript string"
+        );
+        assert_eq!(
+            escape_for_applescript("a\\nb\"c"),
+            "a\\\\nb\\\"c",
+            "mixed shell-sensitive input must survive AppleScript quoting exactly"
+        );
+    }
+
+    #[test]
     fn test_parse_sleep_disabled() {
         assert!(
             parse_sleep_disabled(" SleepDisabled\t\t1"),
