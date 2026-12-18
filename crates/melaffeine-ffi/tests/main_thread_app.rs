@@ -733,6 +733,27 @@ fn check_unit_selection_deadlines(harness: &Harness) -> Option<()> {
     Some(())
 }
 
+/// Asserts the popover shows the active card, not the setup form, for `mode`.
+fn assert_active_card(harness: &Harness, mode: AwakeMode, label: &str) {
+    assert!(
+        harness.setup_view.isHidden() && !harness.status_view.isHidden(),
+        "{label}: an active session must swap the setup form for the status card"
+    );
+    let detail = harness.detail_label.stringValue().to_string();
+    assert!(
+        detail.ends_with(mode.description()),
+        "{label}: the status card must name the running mode {mode:?}: {detail}"
+    );
+}
+
+/// Asserts the popover shows the setup form, not the status card.
+fn assert_setup_form(harness: &Harness, label: &str) {
+    assert!(
+        !harness.setup_view.isHidden() && harness.status_view.isHidden(),
+        "{label}: an idle popover must show the setup form"
+    );
+}
+
 fn check_fixed_preset_deadlines(harness: &Harness) -> Option<()> {
     let delegate = &*harness.delegate;
     // A bogus custom value proves fixed presets never read the custom field.
@@ -1274,6 +1295,8 @@ struct Harness {
     start_stop_button: objc2::rc::Retained<objc2_app_kit::NSButton>,
     status_item: objc2::rc::Retained<NSStatusItem>,
     status_view: objc2::rc::Retained<objc2_app_kit::NSStackView>,
+    setup_view: objc2::rc::Retained<objc2_app_kit::NSStackView>,
+    detail_label: objc2::rc::Retained<objc2_app_kit::NSTextField>,
     headline_label: objc2::rc::Retained<objc2_app_kit::NSTextField>,
     error_label: objc2::rc::Retained<objc2_app_kit::NSTextField>,
 }
@@ -1325,6 +1348,8 @@ fn initialize_harness(
     let start_stop_button = state.controls.start_stop_button.clone();
     let status_item = state.status_item.clone();
     let status_view = state.controls.status_view.clone();
+    let setup_view = state.controls.setup_view.clone();
+    let detail_label = state.controls.detail_label.clone();
     let headline_label = state.controls.headline_label.clone();
     let error_label = state.controls.error_label.clone();
     drop(state_opt);
@@ -1338,6 +1363,8 @@ fn initialize_harness(
         start_stop_button,
         status_item,
         status_view,
+        setup_view,
+        detail_label,
         headline_label,
         error_label,
     })
@@ -1676,6 +1703,7 @@ fn check_fake_lid_session(harness: &Harness, files: &IsolatedFiles) -> Option<()
             "1",
             "guardian must acknowledge enable before returning"
         );
+        assert_active_card(harness, AwakeMode::LidClosed, "fake lid session");
         let marker = files.dir.join("state.fail-0");
         if fail_reset {
             harness_value(std::fs::write(&marker, ""))?;
@@ -1865,6 +1893,7 @@ fn check_finite_session(harness: &Harness) {
         TITLE_STOP,
         "Unexpected value for start_stop_button.title().to_string()"
     );
+    assert_active_card(harness, AwakeMode::SystemOnly, "finite system session");
     assert!(
         !harness.mode_control.isEnabledForSegment(LID_SEGMENT),
         "Expected condition: !harness.mode_control.isEnabledForSegment(LID_SEGMENT)"
@@ -1980,6 +2009,7 @@ fn check_indefinite_display(harness: &Harness) -> Option<()> {
         TITLE_STOP,
         "Unexpected value for start_stop_button.title().to_string()"
     );
+    assert_active_card(harness, AwakeMode::Display, "indefinite display session");
     assert!(
         !harness.mode_control.isEnabledForSegment(LID_SEGMENT),
         "Expected condition: !harness.mode_control.isEnabledForSegment(LID_SEGMENT)"
@@ -1996,6 +2026,7 @@ fn check_indefinite_display(harness: &Harness) -> Option<()> {
         TITLE_START,
         "Unexpected value for start_stop_button.title().to_string()"
     );
+    assert_setup_form(harness, "stopped display session");
 
     Some(())
 }

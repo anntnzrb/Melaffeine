@@ -656,6 +656,8 @@ impl AppDelegate {
                 }),
             };
         }
+        // The status card derives its mode from the lid guard installed just above.
+        self.update_ui();
         Ok(())
     }
 
